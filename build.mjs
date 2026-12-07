@@ -1,43 +1,49 @@
+// Builds both extensions into extensions/<name>/dist. Each folder is then packaged on its own:
+//   cd extensions/background-video && npx @vscode/vsce package --no-dependencies
 import * as esbuild from 'esbuild';
 import { cpSync, readFileSync, rmSync } from 'node:fs';
 
-rmSync('dist', { recursive: true, force: true });
-const { publisher, name } = JSON.parse(readFileSync('package.json', 'utf8'));
-
-// Both browser bundles: the side pane webview and the workbench page, which Safari runs.
+// Both browser bundles: the side panes (webviews) and the workbench page scripts, which Safari runs.
 const browser = { bundle: true, platform: 'browser', target: 'safari17', minify: true };
 
-// Runs in the extension host. The webdav client is bundled, because the VSIX ships without node_modules.
-await esbuild.build({
-  entryPoints: ['src/extension.js'],
-  outfile: 'dist/extension.js',
-  bundle: true,
-  platform: 'node',
-  format: 'cjs',
-  external: ['vscode'],
-  target: 'node20',
-});
+// page is the workbench page script, e.g. { entry: 'src/player.js', outdir: 'dist/player' }.
+async function buildExtension(folder, page) {
+  const at = (relative) => `extensions/${folder}/${relative}`;
+  const { publisher, name } = JSON.parse(readFileSync(at('package.json'), 'utf8'));
+  rmSync(at('dist'), { recursive: true, force: true });
+  cpSync('LICENSE', at('LICENSE'));
 
-// Runs in the side pane webview, with VS Code-styled web components (vscode-elements).
-await esbuild.build({
-  ...browser,
-  entryPoints: ['src/pane.js'],
-  outfile: 'dist/pane/pane.js',
-  format: 'iife',
-});
-cpSync('node_modules/@vscode/codicons/dist/codicon.css', 'dist/pane/codicon.css');
-cpSync('node_modules/@vscode/codicons/dist/codicon.ttf', 'dist/pane/codicon.ttf');
+  // Runs in the extension host. Dependencies (webdav, file-type) are bundled, because the VSIX ships without node_modules.
+  await esbuild.build({
+    entryPoints: [at('src/extension.js')],
+    outfile: at('dist/extension.js'),
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    external: ['vscode'],
+    target: 'node20',
+  });
 
-// Runs in the workbench page. Splitting keeps the player engine, mediabunny and each
-// WebAssembly audio decoder in their own chunks, which load only when a video needs them.
-await esbuild.build({
-  ...browser,
-  entryPoints: ['src/player.js'],
-  outdir: 'dist/player',
-  splitting: true,
-  format: 'esm',
-  chunkNames: '[name]-[hash]',
-  // mediabunny's decoder extensions import worker_threads only when running in Node.
-  external: ['worker_threads'],
-  define: { __EXTENSION_ID__: JSON.stringify(`${publisher}.${name}`) },
-});
+  // Runs in the side pane webview, with VS Code-styled web components (vscode-elements).
+  await esbuild.build({ ...browser, entryPoints: [at('src/pane.js')], outfile: at('dist/pane/pane.js'), format: 'iife' });
+  cpSync('node_modules/@vscode/codicons/dist/codicon.css', at('dist/pane/codicon.css'));
+  cpSync('node_modules/@vscode/codicons/dist/codicon.ttf', at('dist/pane/codicon.ttf'));
+  cpSync('shared/pane/base.css', at('dist/pane/base.css'));
+
+  // Runs in the workbench page. Splitting keeps lazily imported code (the video engine, mediabunny and
+  // each WebAssembly audio decoder) in its own chunks, which load only when needed.
+  await esbuild.build({
+    ...browser,
+    entryPoints: [at(page.entry)],
+    outdir: at(page.outdir),
+    splitting: true,
+    format: 'esm',
+    chunkNames: '[name]-[hash]',
+    // mediabunny's decoder extensions import worker_threads only when running in Node.
+    external: ['worker_threads'],
+    define: { __EXTENSION_ID__: JSON.stringify(`${publisher}.${name}`) },
+  });
+}
+
+await buildExtension('background-video', { entry: 'src/player.js', outdir: 'dist/player' });
+await buildExtension('background-images', { entry: 'src/page.js', outdir: 'dist/page' });

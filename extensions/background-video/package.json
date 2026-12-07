@@ -1,0 +1,266 @@
+{
+  "name": "background-video",
+  "displayName": "Background Video",
+  "description": "Plays a video (including MKV) behind the editor in code-server and VS Code Web, with each window playing its own.",
+  "version": "0.7.0",
+  "publisher": "nyc-design",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nyc-design/VSX-Background-Video.git"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": true
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "backgroundVideo",
+          "title": "Background Video",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "backgroundVideo": [
+        {
+          "type": "webview",
+          "id": "backgroundVideo.pane",
+          "name": "Player"
+        },
+        {
+          "id": "backgroundVideo.library",
+          "name": "Library"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "backgroundVideo.library",
+        "contents": "Browse a WebDAV server for videos.\n[Add WebDAV Source](command:backgroundVideo.addSource)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "backgroundVideo.addSource",
+          "when": "view == backgroundVideo.library",
+          "group": "navigation"
+        },
+        {
+          "command": "backgroundVideo.refreshLibrary",
+          "when": "view == backgroundVideo.library",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "backgroundVideo.removeSource",
+          "when": "view == backgroundVideo.library && viewItem == source",
+          "group": "inline"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "backgroundVideo.playUrl",
+          "when": "false"
+        },
+        {
+          "command": "backgroundVideo.removeSource",
+          "when": "false"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "backgroundVideo.open",
+        "title": "Open URL",
+        "category": "Background Video"
+      },
+      {
+        "command": "backgroundVideo.togglePlay",
+        "title": "Play/Pause",
+        "category": "Background Video"
+      },
+      {
+        "command": "backgroundVideo.skipForward",
+        "title": "Skip Forward 30 Seconds",
+        "category": "Background Video"
+      },
+      {
+        "command": "backgroundVideo.skipBack",
+        "title": "Skip Back 10 Seconds",
+        "category": "Background Video"
+      },
+      {
+        "command": "backgroundVideo.seek",
+        "title": "Go to Time",
+        "category": "Background Video"
+      },
+      {
+        "command": "backgroundVideo.nextAudioTrack",
+        "title": "Next Audio Track",
+        "category": "Background Video"
+      },
+      {
+        "command": "backgroundVideo.close",
+        "title": "Close Video",
+        "category": "Background Video"
+      },
+      {
+        "command": "backgroundVideo.playUrl",
+        "title": "Play",
+        "category": "Background Video"
+      },
+      {
+        "command": "backgroundVideo.addSource",
+        "title": "Add WebDAV Source",
+        "category": "Background Video",
+        "icon": "$(add)"
+      },
+      {
+        "command": "backgroundVideo.refreshLibrary",
+        "title": "Refresh Library",
+        "category": "Background Video",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "backgroundVideo.removeSource",
+        "title": "Remove Source",
+        "category": "Background Video",
+        "icon": "$(close)"
+      },
+      {
+        "command": "backgroundVideo.uninstall",
+        "title": "Remove Player from Editor",
+        "category": "Background Video"
+      }
+    ],
+    "configuration": {
+      "title": "Background Video",
+      "properties": {
+        "backgroundVideo.url": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Prefills the Player pane's URL field. Each window chooses what it plays from the Player pane or the Library.",
+          "markdownDeprecationMessage": "Each window now plays its own video, chosen in the Player pane or the Library. This setting only prefills the URL field."
+        },
+        "backgroundVideo.shortcuts": {
+          "type": "object",
+          "default": {
+            "togglePlay": "Ctrl+Alt+P",
+            "skipForward": "Ctrl+Alt+.",
+            "skipBack": "Ctrl+Alt+,"
+          },
+          "properties": {
+            "togglePlay": {
+              "type": "string"
+            },
+            "skipForward": {
+              "type": "string"
+            },
+            "skipBack": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "markdownDescription": "Keyboard shortcuts for the player, handled in each window's page so they only reach that window's video. Keys are physical keys (on a Mac, `Alt` is Option), for example `Ctrl+Alt+P` or `Ctrl+Shift+Right`. Leave one empty to turn it off."
+        },
+        "backgroundVideo.area": {
+          "type": "string",
+          "enum": [
+            "editor",
+            "fullscreen"
+          ],
+          "default": "fullscreen",
+          "description": "Where the video is drawn."
+        },
+        "backgroundVideo.opacity": {
+          "type": "number",
+          "default": 0.4,
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Opacity of the video. With See-through UI on, it is behind the UI and this is its brightness; otherwise it is drawn over the UI, so keep it low enough to read code."
+        },
+        "backgroundVideo.seeThrough": {
+          "type": "boolean",
+          "default": true,
+          "description": "While a video plays, draw it behind the UI and make the theme's background colors transparent (CSS in the page only; no settings are changed). Syntax colors stay the theme's."
+        },
+        "backgroundVideo.fit": {
+          "type": "string",
+          "enum": [
+            "cover",
+            "contain"
+          ],
+          "default": "cover",
+          "description": "cover fills the area and crops; contain shows the whole picture."
+        },
+        "backgroundVideo.subtitleLayer": {
+          "type": "string",
+          "enum": [
+            "video",
+            "top"
+          ],
+          "enumDescriptions": [
+            "Painted with the video, at its opacity and behind the code when See-through UI is on.",
+            "Solid, above the code."
+          ],
+          "default": "video",
+          "description": "Where subtitles are drawn."
+        },
+        "backgroundVideo.webdavSources": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "username": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "url"
+            ]
+          },
+          "markdownDescription": "WebDAV servers shown in the Library view. Add them with **Background Video: Add WebDAV Source**; passwords are kept in the editor's secret storage, not here."
+        },
+        "backgroundVideo.volume": {
+          "type": "number",
+          "default": 1,
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Audio volume."
+        }
+      }
+    }
+  },
+  "homepage": "https://github.com/nyc-design/VSX-Background-Video",
+  "bugs": {
+    "url": "https://github.com/nyc-design/VSX-Background-Video/issues"
+  }
+}

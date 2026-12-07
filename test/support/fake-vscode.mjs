@@ -1,5 +1,5 @@
-// A stand-in for the `vscode` and `webdav` modules, so src/extension.js and src/library.js
-// load under node --test. Tests change `state` to script the user's answers and failures.
+// A stand-in for the `vscode` and `webdav` modules, so each extension's src/extension.js loads
+// under node --test. state.config holds settings by full key, e.g. 'backgroundVideo.webdavSources'. Tests change `state` to script the user's answers and failures.
 import Module from 'node:module';
 
 export const state = {};
@@ -8,7 +8,7 @@ export function resetState(overrides = {}) {
   for (const key of Object.keys(state)) delete state[key];
   Object.assign(state, {
     appRoot: '',
-    config: { webdavSources: [] },
+    config: { 'backgroundVideo.webdavSources': [] },
     failConfigUpdate: false,
     secrets: new Map(),
     inputs: [],
@@ -53,19 +53,22 @@ const vscode = {
   ConfigurationTarget: { Global: 1 },
   ProgressLocation: { Notification: 15 },
   StatusBarAlignment: { Right: 2 },
-  Uri: { joinPath: (base, ...parts) => ({ toString: () => [String(base), ...parts].join('/') }) },
+  Uri: {
+    joinPath: (base, ...parts) => ({ toString: () => [String(base), ...parts].join('/') }),
+    file: (fsPath) => ({ fsPath, toString: () => `file://${fsPath}` }),
+  },
   env: {
     get appRoot() {
       return state.appRoot;
     },
   },
   workspace: {
-    getConfiguration: () => ({
-      get: (key, fallback) => state.config[key] ?? fallback,
+    getConfiguration: (section) => ({
+      get: (key, fallback) => state.config[`${section}.${key}`] ?? fallback,
       async update(key, value) {
         if (state.failConfigUpdate) throw new Error('Unable to write into user settings');
-        state.config[key] = value;
-        const changed = `backgroundVideo.${key}`;
+        const changed = `${section}.${key}`;
+        state.config[changed] = value;
         for (const listener of state.configListeners) listener({ affectsConfiguration: (section) => changed === section || changed.startsWith(`${section}.`) });
       },
     }),

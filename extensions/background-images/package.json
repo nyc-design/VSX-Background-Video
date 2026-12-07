@@ -1,0 +1,169 @@
+{
+  "name": "background-images",
+  "displayName": "Background Images",
+  "description": "Shows images, or rotates through them, behind any part of the editor in code-server and VS Code Web. Every window and workspace shows the same images.",
+  "version": "0.1.0",
+  "publisher": "nyc-design",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nyc-design/VSX-Background-Video.git"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": true
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "backgroundImages",
+          "title": "Background Images",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "backgroundImages": [
+        {
+          "type": "webview",
+          "id": "backgroundImages.pane",
+          "name": "Images"
+        },
+        {
+          "id": "backgroundImages.saved",
+          "name": "Saved Images"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "backgroundImages.saved",
+        "contents": "Uploaded images, and images saved from a URL, are kept here for every workspace. Upload them in the Images view above, or drop files on it."
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "backgroundImages.hide",
+          "when": "view == backgroundImages.pane && backgroundImages.enabled",
+          "group": "navigation"
+        },
+        {
+          "command": "backgroundImages.show",
+          "when": "view == backgroundImages.pane && !backgroundImages.enabled",
+          "group": "navigation"
+        },
+        {
+          "command": "backgroundImages.addUrl",
+          "when": "view == backgroundImages.pane",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "backgroundImages.addSavedToArea",
+          "when": "view == backgroundImages.saved && viewItem == saved",
+          "group": "inline"
+        },
+        {
+          "command": "backgroundImages.addSavedToArea",
+          "when": "view == backgroundImages.saved && viewItem == saved",
+          "group": "1_use"
+        },
+        {
+          "command": "backgroundImages.renameSaved",
+          "when": "view == backgroundImages.saved && viewItem == saved",
+          "group": "2_edit@1"
+        },
+        {
+          "command": "backgroundImages.deleteSaved",
+          "when": "view == backgroundImages.saved && viewItem == saved",
+          "group": "2_edit@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "backgroundImages.addSavedToArea",
+          "when": "false"
+        },
+        {
+          "command": "backgroundImages.renameSaved",
+          "when": "false"
+        },
+        {
+          "command": "backgroundImages.deleteSaved",
+          "when": "false"
+        },
+        {
+          "command": "backgroundImages.show",
+          "when": "!backgroundImages.enabled"
+        },
+        {
+          "command": "backgroundImages.hide",
+          "when": "backgroundImages.enabled"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "backgroundImages.show",
+        "title": "Show Images",
+        "category": "Background Images",
+        "icon": "$(eye-closed)"
+      },
+      {
+        "command": "backgroundImages.hide",
+        "title": "Hide Images",
+        "category": "Background Images",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "backgroundImages.addUrl",
+        "title": "Add Image from URL",
+        "category": "Background Images",
+        "icon": "$(add)"
+      },
+      {
+        "command": "backgroundImages.addSavedToArea",
+        "title": "Show in Area\u2026",
+        "category": "Background Images",
+        "icon": "$(add)"
+      },
+      {
+        "command": "backgroundImages.renameSaved",
+        "title": "Rename\u2026",
+        "category": "Background Images"
+      },
+      {
+        "command": "backgroundImages.deleteSaved",
+        "title": "Delete",
+        "category": "Background Images"
+      },
+      {
+        "command": "backgroundImages.uninstall",
+        "title": "Remove from Editor",
+        "category": "Background Images"
+      }
+    ]
+  },
+  "homepage": "https://github.com/nyc-design/VSX-Background-Video",
+  "bugs": {
+    "url": "https://github.com/nyc-design/VSX-Background-Video/issues"
+  }
+}

@@ -1,2 +1,5 @@
 node_modules/
 dist/
+*.vsix
+# Copied in by build.mjs, because vsce packages each extension folder on its own.
+extensions/*/LICENSE

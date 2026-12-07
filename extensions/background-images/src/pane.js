@@ -1,0 +1,163 @@
+// Background Images view (webview). Every change goes to the extension, which saves it in the shared
+// state.json, fetches the images and sends back the state and the page's layers. The pane passes the
+// layers to this window's page; other windows and workspaces follow state.json (see page.js).
+import '@vscode-elements/elements/dist/vscode-button/index.js';
+import '@vscode-elements/elements/dist/vscode-checkbox/index.js';
+import '@vscode-elements/elements/dist/vscode-icon/index.js';
+import '@vscode-elements/elements/dist/vscode-label/index.js';
+import '@vscode-elements/elements/dist/vscode-option/index.js';
+import '@vscode-elements/elements/dist/vscode-single-select/index.js';
+import '@vscode-elements/elements/dist/vscode-textfield/index.js';
+import '@vscode-elements/elements/dist/vscode-toolbar-button/index.js';
+import { AREAS, FITS, MAX_IMAGE_BYTES, PANE_SOURCE, ROTATION_STOPS, formatInterval, imageLabel, rotationStopIndex } from './common.js';
+import { isChildFrame } from '../../../shared/frames.js';
+import { fillSelect, paintSlider, setIfChanged } from '../../../shared/pane/controls.js';
+
+const vscode = acquireVsCodeApi();
+const element = (id) => document.getElementById(id);
+const toExtension = (message) => vscode.postMessage(message);
+
+// The extension's last state, e.g. { enabled, opacity, areas: { editor: { images, fit, rotate, interval } } }.
+let state = null;
+let failures = [];
+// The area being edited, remembered across reloads of the pane.
+let area = vscode.getState()?.area ?? 'fullscreen';
+// A typed URL stays in the field until the image is added, so a failed download doesn't lose it.
+let pendingUrl = '';
+let renderedList = '';
+
+const change = (action, details = {}) => toExtension({ type: 'change', action, area, ...details });
+const showStatus = (text, isError = false) => {
+  element('status').textContent = text;
+  element('status').className = isError ? 'status error' : 'status';
+};
+
+fillSelect(element('area'), Object.entries(AREAS));
+fillSelect(element('fit'), Object.entries(FITS));
+element('area').value = area;
+element('area').addEventListener('change', (event) => {
+  area = event.target.value;
+  vscode.setState({ ...vscode.getState(), area });
+  render();
+});
+element('enabled').addEventListener('change', (event) => change('enabled', { value: event.target.checked }));
+element('opacity').addEventListener('input', () => showOpacity());
+element('opacity').addEventListener('change', () => change('opacity', { value: Number(element('opacity').value) }));
+element('fit').addEventListener('change', (event) => change('fit', { value: event.target.value }));
+element('rotate').addEventListener('change', (event) => change('rotate', { value: event.target.checked }));
+element('interval').addEventListener('input', () => showInterval());
+element('interval').addEventListener('change', () => change('interval', { value: ROTATION_STOPS[Number(element('interval').value)] }));
+
+const addTypedUrl = () => {
+  pendingUrl = element('url').value.trim();
+  if (pendingUrl) change('add', { url: pendingUrl });
+};
+// The text field submits the form on Enter itself.
+element('url-form').addEventListener('submit', (event) => { event.preventDefault(); addTypedUrl(); });
+element('add-url').addEventListener('click', addTypedUrl);
+
+// Uploads go to the extension as bytes, which it checks and saves for every workspace.
+async function upload(files) {
+  const images = [...files];
+  if (!images.length) return;
+  const tooLarge = images.filter((file) => file.size > MAX_IMAGE_BYTES);
+  if (tooLarge.length) {
+    showStatus(`Over ${MAX_IMAGE_BYTES / 2 ** 20} MB: ${tooLarge.map((file) => file.name).join(', ')}`, true);
+    return;
+  }
+  showStatus(images.length === 1 ? `Uploading ${images[0].name}…` : `Uploading ${images.length} images…`);
+  for (const file of images) toExtension({ type: 'upload', area, name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) });
+}
+element('upload').addEventListener('click', () => element('file').click());
+element('file').addEventListener('change', async (event) => {
+  await upload(event.target.files);
+  event.target.value = '';
+});
+// Files dragged from the desktop or Finder onto the pane are uploaded to the area being edited.
+const dragsFiles = (event) => event.dataTransfer?.types?.includes('Files');
+document.addEventListener('dragover', (event) => {
+  if (!dragsFiles(event)) return;
+  event.preventDefault();
+  document.body.classList.add('dropping');
+});
+document.addEventListener('dragleave', (event) => { if (!event.relatedTarget) document.body.classList.remove('dropping'); });
+document.addEventListener('drop', (event) => {
+  document.body.classList.remove('dropping');
+  if (!dragsFiles(event)) return;
+  event.preventDefault();
+  upload(event.dataTransfer.files);
+});
+
+function showOpacity() {
+  paintSlider(element('opacity'));
+  setIfChanged(element('opacity-value'), 'textContent', `${Math.round(Number(element('opacity').value) * 100)}%`);
+}
+function showInterval() {
+  paintSlider(element('interval'));
+  setIfChanged(element('interval-value'), 'textContent', formatInterval(ROTATION_STOPS[Number(element('interval').value)]));
+}
+
+function iconButton(icon, label, onClick) {
+  const button = document.createElement('vscode-toolbar-button');
+  button.icon = icon;
+  button.label = button.title = label;
+  button.addEventListener('click', onClick);
+  return button;
+}
+
+// A list row: the image's name, and its save and remove buttons on hover.
+function imageRow(image, index) {
+  const failure = failures.find((entry) => entry.image.url === image.url && entry.image.saved === image.saved);
+  const row = document.createElement('li');
+  const name = document.createElement('span');
+  name.className = failure ? 'name failed' : 'name';
+  name.textContent = imageLabel(image);
+  name.title = [image.saved ? `Saved: ${image.saved}` : '', image.url ?? '', failure ? `Couldn't load: ${failure.message}` : ''].filter(Boolean).join('\n');
+  const actions = document.createElement('span');
+  actions.className = 'actions';
+  if (!image.saved) actions.append(iconButton('save', 'Save for every workspace', () => change('save', { index })));
+  actions.append(iconButton('close', 'Remove from this area', () => change('remove', { index })));
+  row.append(name, actions);
+  return row;
+}
+
+function render() {
+  if (!state) return;
+  const group = state.areas[area];
+  setIfChanged(element('enabled'), 'checked', state.enabled);
+  if (document.activeElement !== element('opacity')) setIfChanged(element('opacity'), 'value', String(state.opacity));
+  showOpacity();
+  if (pendingUrl && group.images.some((image) => image.url === pendingUrl)) {
+    pendingUrl = '';
+    element('url').value = '';
+  }
+  const key = JSON.stringify([area, group.images, failures]);
+  if (key !== renderedList) {
+    renderedList = key;
+    const empty = document.createElement('li');
+    empty.className = 'empty';
+    empty.textContent = 'No images in this area';
+    element('image-list').replaceChildren(...(group.images.length ? group.images.map(imageRow) : [empty]));
+  }
+  setIfChanged(element('fit'), 'value', group.fit);
+  setIfChanged(element('rotate'), 'checked', group.rotate);
+  setIfChanged(element('interval'), 'disabled', !group.rotate);
+  if (document.activeElement !== element('interval')) setIfChanged(element('interval'), 'value', String(rotationStopIndex(group.interval)));
+  showInterval();
+}
+
+window.addEventListener('message', (event) => {
+  // The extension's messages come from the webview host frame, this frame's real parent.
+  if (!isChildFrame(event.source, window)) return;
+  const message = event.data;
+  if (message?.type === 'state') {
+    state = message.state;
+    failures = message.failures ?? [];
+    render();
+    // The layers hold file names and display values only, so they can go to the page without knowing its origin.
+    window.top.postMessage({ source: PANE_SOURCE, layers: message.layers }, '*');
+  }
+  if (message?.type === 'uploaded') showStatus(message.error ? `Couldn't upload ${message.name}: ${message.error}` : '', Boolean(message.error));
+});
+
+toExtension({ type: 'ready' });
