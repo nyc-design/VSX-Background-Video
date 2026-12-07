@@ -9,6 +9,7 @@
 // through this window's side pane. Nothing polls while no video is open.
 import { openSubtitles } from './subtitles.js';
 import { createNativeVideo, nativeMimeType } from './native-video.js';
+import { contiguousBuffers } from './audio-timeline.js';
 
 // mediabunny (about 440 KB) loads with the first video, not with every editor window.
 let media = null;
@@ -761,7 +762,7 @@ async function createPlayer(input, videoTrack, audioTracks, nativeType) {
       if (iterator !== audioIterator || playback.disposed) return;
       resetAudio();
       if (playback.playing) {
-        audioIterator = audioSink.buffers(time());
+        audioIterator = contiguousBuffers(audioSink.buffers(time()));
         runAudio(audioIterator);
       }
     }
@@ -845,7 +846,7 @@ async function createPlayer(input, videoTrack, audioTracks, nativeType) {
         dropPlayedAudio();
         for (const entry of audioQueue) scheduleBuffer(entry);
       } else {
-        audioIterator = audioSink.buffers(playback.timeAtStart);
+        audioIterator = contiguousBuffers(audioSink.buffers(playback.timeAtStart));
         runAudio(audioIterator);
       }
     },

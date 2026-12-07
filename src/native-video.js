@@ -6,7 +6,6 @@
 // the video follows the audio clock by nudging playbackRate.
 
 const AHEAD_SECONDS = 20;
-const BEHIND_SECONDS = 5;
 // Drift between picture and sound: under SMOOTH_DRIFT nothing changes, up to SEEK_DRIFT the
 // playback rate leans up to 10%, and past that the video jumps to the sound. A jump restarts the
 // decoder at a key frame (seconds apart in a 4K film), which shows as a freeze, so it is the last resort.
@@ -64,6 +63,8 @@ export async function createNativeVideo({ media, element, videoTrack, mimeType, 
   const decoderConfig = await videoTrack.getDecoderConfig();
 
   const state = { generation: 0, disposed: false, appendedEnd: 0, drift: 0, seeks: 0, droppedBase: 0 };
+  // Timestamps of the key frames the current feed has appended, oldest first.
+  let keyTimes = [];
   // ManagedMediaSource says when the browser wants data; MediaSource always does.
   let streaming = mediaSource.streaming ?? true;
   mediaSource.addEventListener('startstreaming', () => { streaming = true; });
@@ -91,17 +92,23 @@ export async function createNativeVideo({ media, element, videoTrack, mimeType, 
         return;
       } catch (error) {
         if (error.name !== 'QuotaExceededError' || attempt > 20) throw error;
-        await trimBehind(0.5);
+        await trimBehind();
         await sleep(500);
       }
     }
   }
 
-  async function trimBehind(keepSeconds = BEHIND_SECONDS) {
-    const before = element.currentTime - keepSeconds;
-    if (sourceBuffer.buffered.length && sourceBuffer.buffered.start(0) < before - 1) {
+  // Removing a frame also removes every frame decoded after it up to the next key frame, so a cut
+  // inside a group of pictures can take the playhead's group with it (Suzume's run up to 10 s).
+  // The cut is at key frame A whose next key frame B is already played: anything dragged along ends at B.
+  async function trimBehind() {
+    const playedKey = keyTimes.findLastIndex((time) => time <= element.currentTime);
+    if (playedKey < 1) return;
+    const cut = keyTimes[playedKey - 1];
+    keyTimes = keyTimes.slice(playedKey - 1);
+    if (sourceBuffer.buffered.length && sourceBuffer.buffered.start(0) < cut) {
       await updated();
-      sourceBuffer.remove(0, before);
+      sourceBuffer.remove(0, cut);
       await updated();
     }
   }
@@ -119,12 +126,14 @@ export async function createNativeVideo({ media, element, videoTrack, mimeType, 
       output.addVideoTrack(source);
       await output.start();
       let first = true;
+      keyTimes = [];
       while (packet && current()) {
         while (current() && (!streaming || packet.timestamp - element.currentTime > AHEAD_SECONDS)) {
           await trimBehind();
           await sleep(250);
         }
         if (!current()) break;
+        if (packet.type === 'key') keyTimes.push(packet.timestamp);
         await source.add(packet, first ? { decoderConfig } : undefined);
         first = false;
         state.appendedEnd = packet.timestamp;

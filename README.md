@@ -68,6 +68,7 @@ The editor's CSP only allows `https:` URLs from other origins.
   In Safari, mediabunny remuxes the video track (H.264 or HEVC, no re-encoding) into fragmented MP4 for a muted `<video>` through Media Source Extensions, so the hardware decoder and the compositor pace the frames.
   The page's CSP blocks `blob:` media URLs, so the MediaSource is attached with `srcObject`, which Safari supports. Chromium doesn't, so there the frames are decoded with WebCodecs and drawn to a canvas.
   Audio always plays through Web Audio, and the picture follows it by adjusting the video's playback rate a few percent.
+  Decoded audio is scheduled back to back rather than at each frame's container timestamp. Some MKVs pack several Opus frames into one block without a duration, and mediabunny then gives them all the block's timestamp; scheduled by timestamp they would overlap and leave gaps.
   Audio formats that WebCodecs can't decode use mediabunny's WebAssembly decoders, which load only when a file needs one.
 - The pane is a webview, a frame inside the editor page. It sends controls to the player with `postMessage`, and the player answers at once with its time, duration and tracks.
   Library clicks and Command Palette commands go from the extension to the pane and then to the page the same way. Each window has its own pane, so they reach only that window.
@@ -75,7 +76,7 @@ The editor's CSP only allows `https:` URLs from other origins.
 - Display settings are ordinary VS Code user settings. The page can't read them, so the pane sends them to it when the window loads and when they change.
   An open window doesn't hear about another window's settings change from VS Code, so each page also saves them to `localStorage`, and the browser passes the change to the other windows' pages.
   code-server doesn't reload a `settings.json` edited outside the editor, so a hand edit applies after a reload.
-- The `<video>` path buffers 20 seconds ahead and drops what is more than 5 seconds behind. The canvas path reads up to 30 seconds (at most 96 MB) ahead over two parallel range requests and decodes a few frames ahead, into a canvas no larger than the screen.
+- The `<video>` path buffers 20 seconds ahead. It removes played video only up to a key frame whose group has fully played, because Media Source Extensions also removes every frame that depends on a removed one. A time-based cut in a film with 10-second groups would remove the group being shown. The canvas path reads up to 30 seconds (at most 96 MB) ahead over two parallel range requests and decodes a few frames ahead, into a canvas no larger than the screen.
   **Show playback stats** overlays the path in use, how far ahead it has buffered, dropped frames, and (for `<video>`) how far the picture is from the sound.
 - FLAC is decoded by [`@wasm-audio-decoders/flac`](https://github.com/eshaz/wasm-audio-decoders), because WebCodecs in Safari has no FLAC decoder.
 - **Background Video: Remove Player from Editor** removes the tag and the folder.
