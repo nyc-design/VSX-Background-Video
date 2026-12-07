@@ -13,16 +13,27 @@ The first time, the extension adds its player to the editor page and asks you to
 Click or type anywhere in the editor once to start the sound, because browsers only allow audio after a user gesture in the page.
 
 The Player pane uses VS Code's own controls ([vscode-elements](https://vscode-elements.github.io)) and codicons, so it follows your theme.
-It has play/pause, skip, a seek bar, and collapsible **Display** (opacity, See-through UI, fit, area) and **Audio** (volume, track) sections.
-Changes apply immediately and are saved as `backgroundVideo.*` settings. The position is saved per URL in the browser, so a reload resumes where you left off.
+It has play/pause, skip, a seek bar, and collapsible **Display** (opacity, See-through UI, fit, area), **Audio** (volume, track) and **Subtitles** sections.
+Display and volume changes apply immediately and are saved as `backgroundVideo.*` settings, which every window shares.
 
-| Shortcut | Command |
+Each browser window plays its own video. Opening, pausing or seeking in one window doesn't affect another, even on another device.
+A reload resumes the window's video, and the position is saved per file in the browser.
+A duplicated tab starts with nothing playing.
+
+| Shortcut | Action |
 |---|---|
 | `Ctrl+Alt+P` | Play/pause |
 | `Ctrl+Alt+.` | Forward 30 seconds |
 | `Ctrl+Alt+,` | Back 10 seconds |
 
+The page handles these itself, so they only reach the window you're typing in. They are physical keys (on a Mac, `Alt` is Option), and `backgroundVideo.shortcuts` changes them.
 The status bar button also plays and pauses. Every action is in the Command Palette under "Background Video".
+
+## Subtitles
+
+The **Subtitles** list shows the MKV's text subtitle tracks (ASS/SSA, SRT and WebVTT). They are drawn as plain white text at the bottom of the video.
+ASS styling is dropped, and so are positioned signs and drawings. Image subtitles (PGS, VobSub) aren't supported yet.
+The player finds each line through the file's index (Cues) and fetches only the lines near the playhead. mkvmerge indexes every subtitle line; a file without such an index says so.
 
 ## Library (WebDAV)
 
@@ -56,9 +67,9 @@ The editor's CSP only allows `https:` URLs from other origins.
   It draws the frames to a canvas and plays the audio through Web Audio, so it needs no `<video>` element and no CSP change.
   Audio formats that WebCodecs can't decode use mediabunny's WebAssembly decoders, which load only when a file needs one.
 - The pane is a webview, a frame inside the editor page. It sends controls to the player with `postMessage`, and the player answers at once with its time, duration and tracks.
-  Keyboard shortcuts go from the extension to the pane and then to the page the same way, so they take effect without waiting for a poll.
-- Settings reach the page through `state.json` next to the player, which it checks twice a second. That is also the fallback for shortcuts before the Player pane has been opened.
-  Every window on the same editor server shares `state.json`, so windows follow each other's settings.
+  Library clicks and Command Palette commands go from the extension to the pane and then to the page the same way. Each window has its own pane, so they reach only that window.
+- What a window plays (URL, pause state, subtitle track) lives in that page and its `sessionStorage`. A Library file's Basic auth header is kept there too, never in `localStorage` or on disk.
+- Display settings reach the page through `state.json` next to the player, which it checks twice a second. Every window on the same editor server shares it.
 - **Background Video: Remove Player from Editor** removes the tag and the folder.
 
 ## Development

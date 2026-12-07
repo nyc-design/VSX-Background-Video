@@ -1,7 +1,7 @@
 // Player view (webview). The controls talk to the player in the workbench page with
 // postMessage: the webview is a cross-origin frame inside that page, and the page
-// answers with its time, duration and tracks. Changes that should persist also go
-// to the extension, which saves them as settings and relays keyboard commands here.
+// answers with its time, duration and tracks. Display changes also go to the
+// extension, which saves them as settings and relays this window's commands here.
 import '@vscode-elements/elements/dist/vscode-checkbox/index.js';
 import '@vscode-elements/elements/dist/vscode-icon/index.js';
 import '@vscode-elements/elements/dist/vscode-label/index.js';
@@ -19,6 +19,9 @@ const PAGE = 'background-video-page';
 let status = null;
 let lastStatusAt = 0;
 let seeking = false;
+let shortcuts = {};
+let shownUrl = null;
+let reported = '';
 
 const toPage = (action, value) => window.top.postMessage({ source: PANE, action, value }, '*');
 const toExtension = (message) => vscode.postMessage(message);
@@ -75,13 +78,9 @@ const openTypedUrl = () => {
 element('open-form').addEventListener('submit', (event) => { event.preventDefault(); openTypedUrl(); });
 element('url').addEventListener('keydown', (event) => { if (event.key === 'Enter') openTypedUrl(); });
 element('open').addEventListener('click', openTypedUrl);
-element('close').addEventListener('click', () => toExtension({ type: 'close' }));
+element('close').addEventListener('click', () => toPage('close'));
 
-function setPaused(paused) {
-  toPage('paused', paused);
-  toExtension({ type: 'paused', value: paused });
-}
-element('play').addEventListener('click', () => setPaused(!status?.paused));
+element('play').addEventListener('click', () => toPage('paused', !status?.paused));
 element('back').addEventListener('click', () => toPage('skip', -10));
 element('forward').addEventListener('click', () => toPage('skip', 30));
 element('seek').addEventListener('input', () => {
@@ -94,9 +93,32 @@ element('seek').addEventListener('change', () => {
   if (status) toPage('seek', Number(element('seek').value) * status.duration);
 });
 element('audio-track').addEventListener('change', (event) => toPage('audioTrack', Number(event.target.value)));
+element('subtitle-track').addEventListener('change', (event) => toPage('subtitleTrack', Number(event.target.value)));
+
+// Fills a select with labels, keeping it as it is when they haven't changed.
+function fillSelect(select, options) {
+  const current = [...select.querySelectorAll('vscode-option')].map((option) => `${option.value}=${option.textContent}`);
+  if (current.join('\n') === options.map(([value, text]) => `${value}=${text}`).join('\n')) return;
+  select.replaceChildren(...options.map(([value, text]) => {
+    const option = document.createElement('vscode-option');
+    option.value = String(value);
+    option.textContent = text;
+    return option;
+  }));
+}
+
+const withShortcut = (text, name) => (shortcuts[name] ? `${text} (${shortcuts[name]})` : text);
+function renderShortcuts() {
+  for (const [id, text, name] of [['back', 'Back 10 seconds', 'skipBack'], ['forward', 'Forward 30 seconds', 'skipForward']]) {
+    element(id).label = element(id).title = withShortcut(text, name);
+  }
+}
 
 function renderSettings(settings) {
-  if (document.activeElement !== element('url')) element('url').value = settings.url || '';
+  // The deprecated backgroundVideo.url setting only prefills the field.
+  if (document.activeElement !== element('url') && !element('url').value) element('url').value = settings.url || '';
+  shortcuts = settings.shortcuts || {};
+  renderShortcuts();
   for (const key of ['volume', 'opacity']) {
     if (document.activeElement !== element(key)) element(key).value = settings[key];
     element(`${key}-value`).textContent = `${Math.round(Number(element(key).value) * 100)}%`;
@@ -111,8 +133,18 @@ function renderStatus(next) {
   status = next;
   lastStatusAt = Date.now();
   const hasVideo = Boolean(status.duration);
+  if (status.url !== shownUrl && document.activeElement !== element('url')) {
+    if (status.url) element('url').value = status.url;
+    shownUrl = status.url;
+  }
+  // The extension shows this window's play state in the status bar.
+  const summary = JSON.stringify({ url: status.url, paused: status.paused });
+  if (summary !== reported) {
+    reported = summary;
+    toExtension({ type: 'status', url: status.url, paused: status.paused });
+  }
   const play = element('play');
-  const playLabel = status.paused ? 'Play (Ctrl+Alt+P)' : 'Pause (Ctrl+Alt+P)';
+  const playLabel = withShortcut(status.paused ? 'Play' : 'Pause', 'togglePlay');
   if (play.icon !== (status.paused ? 'play' : 'debug-pause')) play.icon = status.paused ? 'play' : 'debug-pause';
   play.label = playLabel;
   play.title = playLabel;
@@ -128,17 +160,15 @@ function renderStatus(next) {
 
   const select = element('audio-track');
   const labels = status.tracks || [];
-  const current = [...select.querySelectorAll('vscode-option')].map((option) => option.textContent);
-  if (current.join('\n') !== labels.join('\n')) {
-    select.replaceChildren(...labels.map((label, index) => {
-      const option = document.createElement('vscode-option');
-      option.value = String(index);
-      option.textContent = label;
-      return option;
-    }));
-  }
+  fillSelect(select, labels.map((label, index) => [index, label]));
   select.value = String(status.audioIndex ?? 0);
   select.disabled = labels.length < 2;
+
+  const subtitleSelect = element('subtitle-track');
+  const subtitleLabels = status.subtitles || [];
+  fillSelect(subtitleSelect, [[-1, subtitleLabels.length ? 'Off' : 'None found'], ...subtitleLabels.map((label, index) => [index, label])]);
+  subtitleSelect.value = String(status.subtitleIndex ?? -1);
+  subtitleSelect.disabled = !subtitleLabels.length;
 
   let message = '';
   if (status.error) message = status.error;
@@ -152,7 +182,7 @@ window.addEventListener('message', (event) => {
   const message = event.data;
   if (message?.source === PAGE) renderStatus(message);
   else if (message?.type === 'settings') renderSettings(message.settings);
-  // Keyboard commands from the extension, forwarded to the page without waiting for its state.json poll.
+  // This window's commands from the extension (Library clicks, palette commands), passed on to the page.
   else if (message?.type === 'relay') toPage(message.action, message.value);
 });
 

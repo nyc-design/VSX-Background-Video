@@ -2,7 +2,7 @@
   "name": "background-video",
   "displayName": "Background Video",
   "description": "Plays a video (including MKV) behind the editor in code-server and VS Code Web.",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "publisher": "nyc-design",
   "license": "MIT",
   "repository": {
@@ -88,20 +88,6 @@
         }
       ]
     },
-    "keybindings": [
-      {
-        "command": "backgroundVideo.togglePlay",
-        "key": "ctrl+alt+p"
-      },
-      {
-        "command": "backgroundVideo.skipForward",
-        "key": "ctrl+alt+."
-      },
-      {
-        "command": "backgroundVideo.skipBack",
-        "key": "ctrl+alt+,"
-      }
-    ],
     "commands": [
       {
         "command": "backgroundVideo.open",
@@ -173,7 +159,23 @@
         "backgroundVideo.url": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Video URL. MKV and MP4 with H.264 or HEVC video work. For Basic auth use `https://user:password@host/path`. The source must allow cross-origin reads (CORS), or Safari's \"Disable cross-origin restrictions\" developer setting must be on."
+          "markdownDescription": "Prefills the Player pane's URL field. Each window chooses what it plays from the Player pane or the Library.",
+          "markdownDeprecationMessage": "Each window now plays its own video, chosen in the Player pane or the Library. This setting only prefills the URL field."
+        },
+        "backgroundVideo.shortcuts": {
+          "type": "object",
+          "default": {
+            "togglePlay": "Ctrl+Alt+P",
+            "skipForward": "Ctrl+Alt+.",
+            "skipBack": "Ctrl+Alt+,"
+          },
+          "properties": {
+            "togglePlay": { "type": "string" },
+            "skipForward": { "type": "string" },
+            "skipBack": { "type": "string" }
+          },
+          "additionalProperties": false,
+          "markdownDescription": "Keyboard shortcuts for the player, handled in each window's page so they only reach that window's video. Keys are physical keys (on a Mac, `Alt` is Option), for example `Ctrl+Alt+P` or `Ctrl+Shift+Right`. Leave one empty to turn it off."
         },
         "backgroundVideo.area": {
           "type": "string",

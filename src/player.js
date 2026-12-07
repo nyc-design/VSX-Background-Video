@@ -2,7 +2,12 @@
 // requests, decodes it with WebCodecs and draws it to a canvas, with audio through
 // Web Audio. No <video> element is used, so the page's `media-src 'self'` CSP
 // does not apply, and Safari can play MKV.
+//
+// Each browser window plays on its own: what it plays lives in this page (and its
+// sessionStorage, so a reload resumes), and commands arrive only through this
+// window's side pane. state.json holds just the display preferences all windows share.
 import { ALL_FORMATS, AudioBufferSink, CanvasSink, Input, UrlSource } from 'mediabunny';
+import { openSubtitles } from './subtitles.js';
 
 const stateUrl = new URL('state.json', import.meta.url).href;
 const POLL_MS = 500;
@@ -24,7 +29,17 @@ const formatTime = (seconds) => {
   const minutes = String(Math.floor((whole % 3600) / 60)).padStart(hours ? 2 : 1, '0');
   return `${hours ? `${hours}:` : ''}${minutes}:${String(whole % 60).padStart(2, '0')}`;
 };
-const positionKey = (url) => `background-video:position:${url}`;
+// Credentials stay out of storage keys and anything shown, e.g. https://user:pass@host/a.mkv → https://host/a.mkv.
+const withoutCredentials = (url) => {
+  try {
+    const parsed = new URL(url);
+    parsed.username = parsed.password = '';
+    return parsed.href;
+  } catch {
+    return url;
+  }
+};
+const positionKey = (url) => `background-video:position:${withoutCredentials(url)}`;
 
 const canvas = document.createElement('canvas');
 canvas.style.cssText = 'position:fixed;pointer-events:none;display:none;object-fit:cover;';
@@ -32,7 +47,11 @@ const drawingContext = canvas.getContext('2d');
 const label = document.createElement('div');
 label.style.cssText = 'position:fixed;pointer-events:none;z-index:99999;display:none;padding:4px 8px;border-radius:4px;'
   + 'font:12px system-ui,sans-serif;color:#fff;background:rgba(0,0,0,.6);transition:opacity .4s;';
-document.body.append(canvas, label);
+const subtitleBox = document.createElement('div');
+subtitleBox.style.cssText = 'position:fixed;pointer-events:none;z-index:99999;display:none;text-align:center;white-space:pre-line;'
+  + 'font-family:system-ui,sans-serif;font-weight:600;color:#fff;line-height:1.25;'
+  + 'text-shadow:0 0 3px #000,0 0 3px #000,1px 1px 2px #000,-1px -1px 2px #000;';
+document.body.append(canvas, label, subtitleBox);
 
 // See-through UI: with the video behind the UI, the theme's background colors are
 // made transparent by overriding their CSS variables, and the few containers that
@@ -184,16 +203,23 @@ window.addEventListener('pointerdown', unlockAudio, true);
 window.addEventListener('keydown', unlockAudio, true);
 audioContext.addEventListener('statechange', () => { syncPlayback(); sendStatus(); });
 
-// What the page shows now. state.json and the side pane both change it; state.json
+// How the page shows the video. state.json and the side pane both change it; state.json
 // fields only apply when they change, so a live change from the pane isn't undone
 // by the next poll before the extension has saved it.
-const view = { opacity: 0.25, fit: 'cover', area: 'fullscreen', layer: 'over', volume: 1, paused: false };
-let polled = {};
-let openedUrl = '';
+const view = { opacity: 0.25, fit: 'cover', area: 'fullscreen', layer: 'over', volume: 1 };
+let polledDisplay = {};
+let shortcuts = {};
+// What this window plays. authorization is a Basic header for Library files, so it is
+// kept in sessionStorage (this tab only, gone when the tab closes), never localStorage.
+const SESSION_KEY = 'background-video:session';
+const WINDOW_KEY = 'background-video:window';
+let session = { url: '', authorization: '', paused: false, subtitle: -1 };
+const saveSession = () => sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
 let player = null;
+let subtitles = null;
+let subtitleTrack = null;
 let loading = false;
 let error = '';
-let lastCommandId;
 let labelTimer;
 
 function showLabel(text, milliseconds = 2500) {
@@ -216,12 +242,21 @@ function applyView() {
   const behind = view.layer === 'behind' && Boolean(player);
   canvas.style.zIndex = behind ? '-1' : '99998';
   document.body.style.background = behind ? '#000' : '';
-  seeThroughStyle.textContent = behind ? seeThroughCss : '';
+  // Rewriting the stylesheet restyles the whole workbench, so only do it when it changes.
+  const css = behind ? seeThroughCss : '';
+  if (seeThroughStyle.textContent !== css) seeThroughStyle.textContent = css;
   applyWebviewSeeThrough(behind);
   if (behind) updateMinimapKey();
   gainNode.gain.value = view.volume;
   layout();
 }
+
+function showSubtitles() {
+  const text = player && subtitleTrack ? subtitleTrack.text(player.time()) : '';
+  if (subtitleBox.textContent !== text) subtitleBox.textContent = text;
+  subtitleBox.style.display = text ? 'block' : 'none';
+}
+setInterval(showSubtitles, 100);
 
 // Positions the canvas over the editor part or the whole window, and the label in that area's corner.
 function layout() {
@@ -229,6 +264,12 @@ function layout() {
   const rect = area ? area.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
   Object.assign(canvas.style, { left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px` });
   Object.assign(label.style, { right: `${window.innerWidth - rect.left - rect.width + 12}px`, bottom: `${window.innerHeight - rect.top - rect.height + 12}px` });
+  Object.assign(subtitleBox.style, {
+    left: `${rect.left + rect.width * 0.1}px`,
+    width: `${rect.width * 0.8}px`,
+    bottom: `${window.innerHeight - rect.top - rect.height + rect.height * 0.06}px`,
+    fontSize: `${Math.min(44, Math.max(16, rect.height * 0.042))}px`,
+  });
 }
 setInterval(() => {
   layout();
@@ -248,19 +289,21 @@ async function ensureDecoder(track) {
 }
 
 // fetch() can't take credentials in the URL, so https://user:password@host/path becomes a Basic header.
-// Library files get theirs from state.json instead, because the extension keeps the password out of settings.
-function sourceFor(url, authorization) {
+// Library files come with theirs from the extension, which keeps the password out of settings.
+function splitCredentials(url, authorization) {
   const parsed = new URL(url);
   if (parsed.username) {
     authorization = `Basic ${btoa(`${decodeURIComponent(parsed.username)}:${decodeURIComponent(parsed.password)}`)}`;
     parsed.username = parsed.password = '';
   }
-  return new UrlSource(parsed.href, authorization ? { requestInit: { headers: { Authorization: authorization } } } : undefined);
+  return { href: parsed.href, authorization };
 }
 
 async function open(url, authorization) {
   player?.dispose();
   player = null;
+  subtitles = null;
+  subtitleTrack = null;
   error = '';
   canvas.style.display = 'none';
   applyView();
@@ -268,7 +311,10 @@ async function open(url, authorization) {
   loading = true;
   sendStatus();
   try {
-    const input = new Input({ formats: ALL_FORMATS, source: sourceFor(url, authorization) });
+    const request = splitCredentials(url, authorization);
+    loadSubtitles(url, request);
+    const headers = request.authorization ? { requestInit: { headers: { Authorization: request.authorization } } } : undefined;
+    const input = new Input({ formats: ALL_FORMATS, source: new UrlSource(request.href, headers) });
     const videoTrack = await input.getPrimaryVideoTrack();
     if (!videoTrack) throw new Error('the file has no video track');
     if (!(await videoTrack.canDecode())) throw new Error(`this browser can't decode ${videoTrack.codec ?? videoTrack.internalCodecId} video`);
@@ -277,7 +323,7 @@ async function open(url, authorization) {
       await ensureDecoder(track);
       if (await track.canDecode()) audioTracks.push(track);
     }
-    if (url !== openedUrl) return input.dispose?.();
+    if (url !== session.url) return input.dispose?.();
     player = await createPlayer(input, videoTrack, audioTracks);
     canvas.style.display = 'block';
     applyView();
@@ -299,52 +345,96 @@ async function open(url, authorization) {
   }
 }
 
+// The subtitle list loads alongside the video, and the window's last choice is restored.
+async function loadSubtitles(url, request) {
+  let found = null;
+  try {
+    found = await openSubtitles(request.href, request.authorization);
+  } catch (caught) {
+    console.error('background-video: subtitles', caught);
+  }
+  if (url !== session.url) return;
+  subtitles = found;
+  if (subtitles && session.subtitle >= 0) await selectSubtitle(session.subtitle, { quiet: true });
+  sendStatus();
+}
+
+// index -1 turns subtitles off.
+async function selectSubtitle(index, { quiet = false } = {}) {
+  subtitleTrack = null;
+  session.subtitle = subtitles && index >= 0 && index < subtitles.tracks.length ? index : -1;
+  saveSession();
+  if (session.subtitle < 0) {
+    if (!quiet) showLabel('Subtitles off');
+    return;
+  }
+  const url = session.url;
+  try {
+    const track = await subtitles.selectTrack(session.subtitle);
+    if (url !== session.url) return;
+    subtitleTrack = track;
+    if (!quiet) showLabel(`Subtitles: ${track.label}`);
+  } catch (caught) {
+    console.error('background-video: subtitles', caught);
+    showLabel(`Subtitles: ${caught?.message ?? caught}`, 6000);
+  }
+}
+
 // Plays when wanted and the AudioContext is running; otherwise pauses.
 function syncPlayback() {
   if (!player) return;
-  const shouldPlay = !view.paused && audioContext.state === 'running' && !player.ended;
+  const shouldPlay = !session.paused && audioContext.state === 'running' && !player.ended;
   if (shouldPlay && !player.playing) player.play();
   if (!shouldPlay && player.playing) player.pause();
 }
 
+function setPaused(paused) {
+  session.paused = paused;
+  saveSession();
+  syncPlayback();
+  showTime(paused ? 'Paused · ' : '');
+}
+
+function openUrl(url, authorization) {
+  savePosition();
+  session = { url, authorization, paused: false, subtitle: -1 };
+  saveSession();
+  return open(url, authorization);
+}
+
+// Commands from this window's pane, and from the keyboard shortcuts.
 async function runCommand(type, value) {
+  if (type === 'open') return openUrl(String(value?.url ?? ''), String(value?.authorization ?? ''));
+  if (type === 'close') return openUrl('', '');
   if (!player) return;
+  if (type === 'paused') setPaused(Boolean(value));
+  if (type === 'togglePlay') setPaused(!session.paused);
   if (type === 'skip') { await player.seekTo(player.time() + value); showTime(); }
   if (type === 'seek') { await player.seekTo(value); showTime(); }
   if (type === 'audioTrack') showLabel(player.setAudioTrack(value));
   if (type === 'nextAudioTrack') showLabel(player.setAudioTrack(player.audioIndex + 1));
-  sendStatus();
+  if (type === 'subtitleTrack') await selectSubtitle(Number(value));
 }
 
-async function applyState(next) {
-  const previous = polled;
-  polled = next;
+function applyState(next) {
+  const display = next.display ?? {};
+  const previous = polledDisplay;
+  polledDisplay = display;
+  let changed = false;
   for (const key of ['opacity', 'fit', 'area', 'layer', 'volume']) {
-    if (next[key] !== undefined && next[key] !== previous[key]) view[key] = next[key];
+    if (display[key] !== undefined && display[key] !== previous[key] && display[key] !== view[key]) {
+      view[key] = display[key];
+      changed = true;
+    }
   }
-  applyView();
-  if (next.paused !== previous.paused) {
-    view.paused = next.paused;
-    syncPlayback();
-    if (previous.paused !== undefined) showTime(view.paused ? 'Paused · ' : '');
-  }
-  if (next.url !== openedUrl) {
-    openedUrl = next.url;
-    await open(next.url, next.authorization);
-  }
-  // The first poll only records the current command, so a reload doesn't replay an old seek.
-  const commandId = next.command?.id ?? null;
-  if (lastCommandId !== undefined && commandId !== null && commandId !== lastCommandId) {
-    lastCommandId = commandId;
-    await runCommand(next.command.type, next.command.value);
-  }
-  lastCommandId = commandId;
+  shortcuts = next.shortcuts ?? {};
+  if (changed) applyView();
 }
 
 async function poll() {
   try {
     const response = await fetch(`${stateUrl}?t=${Date.now()}`, { cache: 'no-store' });
-    if (response.ok) await applyState(await response.json());
+    if (response.ok) applyState(await response.json());
   } catch (caught) {
     console.error('background-video: state poll failed', caught);
   }
@@ -358,16 +448,18 @@ const PANE_TIMEOUT_MS = 6000;
 function sendStatus() {
   const status = {
     source: 'background-video-page',
-    url: openedUrl,
+    url: withoutCredentials(session.url),
     loading,
     error,
-    paused: view.paused,
+    paused: session.paused,
     playing: Boolean(player?.playing),
     audioUnlocked: audioContext.state === 'running',
     time: player ? player.time() : 0,
     duration: player ? player.duration : 0,
     tracks: player ? player.audioTrackLabels : [],
     audioIndex: player ? player.audioIndex : 0,
+    subtitles: subtitles ? subtitles.tracks : [],
+    subtitleIndex: session.subtitle,
   };
   for (const [pane, lastSeen] of panes) {
     if (Date.now() - lastSeen > PANE_TIMEOUT_MS) panes.delete(pane);
@@ -384,20 +476,41 @@ window.addEventListener('message', async (event) => {
     view[action] = value;
     applyView();
   }
-  if (action === 'paused') {
-    view.paused = Boolean(value);
-    syncPlayback();
-  }
   if (action === 'seeThrough') {
     view.layer = value ? 'behind' : 'over';
     applyView();
   }
-  if (['skip', 'seek', 'audioTrack', 'nextAudioTrack'].includes(action)) await runCommand(action, value);
+  await runCommand(action, value);
   sendStatus();
 });
 
+// Shortcuts are handled here rather than as VS Code keybindings, so they reach only this
+// window's player. They match event.code, the physical key: on a Mac, Ctrl+Alt+P types "π".
+const KEY_CODES = { '.': 'Period', ',': 'Comma', '/': 'Slash', ';': 'Semicolon', "'": 'Quote', '[': 'BracketLeft', ']': 'BracketRight', '-': 'Minus', '=': 'Equal', '`': 'Backquote', space: 'Space', left: 'ArrowLeft', right: 'ArrowRight', up: 'ArrowUp', down: 'ArrowDown' };
+function matchesShortcut(event, shortcut) {
+  const parts = String(shortcut).toLowerCase().split('+').map((part) => part.trim());
+  const key = parts.pop();
+  const code = /^[a-z]$/.test(key) ? `Key${key.toUpperCase()}` : /^[0-9]$/.test(key) ? `Digit${key}` : KEY_CODES[key] ?? key;
+  return event.code.toLowerCase() === code.toLowerCase()
+    && event.ctrlKey === parts.includes('ctrl')
+    && event.altKey === (parts.includes('alt') || parts.includes('option'))
+    && event.shiftKey === parts.includes('shift')
+    && event.metaKey === (parts.includes('cmd') || parts.includes('meta'));
+}
+const SHORTCUT_COMMANDS = { togglePlay: ['togglePlay'], skipForward: ['skip', 30], skipBack: ['skip', -10] };
+window.addEventListener('keydown', (event) => {
+  if (!player) return;
+  for (const [name, [type, value]] of Object.entries(SHORTCUT_COMMANDS)) {
+    if (!shortcuts[name] || !matchesShortcut(event, shortcuts[name])) continue;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    runCommand(type, value).then(sendStatus);
+    return;
+  }
+}, true);
+
 const savePosition = () => {
-  if (player && openedUrl) localStorage.setItem(positionKey(openedUrl), String(player.time()));
+  if (player && session.url) localStorage.setItem(positionKey(session.url), String(player.time()));
 };
 setInterval(() => { if (player?.playing) savePosition(); }, SAVE_POSITION_MS);
 window.addEventListener('pagehide', savePosition);
@@ -577,4 +690,36 @@ async function createPlayer(input, videoTrack, audioTracks) {
   return api;
 }
 
+// A duplicated tab inherits this tab's sessionStorage, so it would play the same video.
+// Each tab claims a window id; a tab whose id another open tab already holds starts empty.
+async function restoreSession() {
+  const instance = crypto.randomUUID();
+  let windowId = sessionStorage.getItem(WINDOW_KEY);
+  let duplicate = false;
+  const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('background-video') : null;
+  if (channel) {
+    channel.onmessage = ({ data }) => {
+      if (data?.type === 'claim' && data.windowId === windowId && data.instance !== instance) channel.postMessage({ type: 'taken', to: data.instance });
+      if (data?.type === 'taken' && data.to === instance) duplicate = true;
+    };
+    if (windowId) {
+      channel.postMessage({ type: 'claim', windowId, instance });
+      // A busy tab can be slow to answer, so wait a full second; this only delays resuming after a reload.
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  }
+  if (!windowId || duplicate) {
+    windowId = crypto.randomUUID();
+    sessionStorage.setItem(WINDOW_KEY, windowId);
+    sessionStorage.removeItem(SESSION_KEY);
+  }
+  try {
+    session = { ...session, ...JSON.parse(sessionStorage.getItem(SESSION_KEY) ?? '{}') };
+  } catch {
+    // Keep the empty session.
+  }
+  if (session.url) await open(session.url, session.authorization);
+}
+
 poll();
+restoreSession();

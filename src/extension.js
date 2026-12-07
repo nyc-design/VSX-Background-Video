@@ -59,6 +59,7 @@ function parseTime(text) {
 }
 
 const PERSISTED_KEYS = ['opacity', 'volume', 'fit', 'area', 'seeThrough'];
+const PANE_WAIT_MS = 5000;
 
 // Shows failures instead of dropping them. For example, VS Code refuses every settings
 // write while settings.json has a syntax error, and then Open and Close would do nothing.
@@ -73,18 +74,21 @@ async function reportErrors(action) {
 }
 
 // The Player view. Its controls talk to the player in the page directly with
-// postMessage (see src/pane.js). The extension saves what should persist, and
-// relays keyboard commands through the pane because that is faster than state.json.
+// postMessage (see src/pane.js). The extension saves what should persist, and sends
+// this window's commands (Library clicks, palette commands) through the pane, the
+// only path that reaches this window's page and no other.
 function createPaneProvider(context, settings, handlers) {
   let view = null;
+  const waitingForView = [];
   const post = (message) => view?.webview.postMessage(message);
   const postSettings = () => {
     const config = settings();
-    post({ type: 'settings', settings: Object.fromEntries(['url', ...PERSISTED_KEYS].map((key) => [key, config.get(key)])) });
+    post({ type: 'settings', settings: Object.fromEntries(['url', 'shortcuts', ...PERSISTED_KEYS].map((key) => [key, config.get(key)])) });
   };
   return {
     resolveWebviewView(webviewView) {
       view = webviewView;
+      for (const resolve of waitingForView.splice(0)) resolve();
       const { webview } = webviewView;
       const paneDir = vscode.Uri.joinPath(context.extensionUri, 'dist', 'pane');
       const mediaDir = vscode.Uri.joinPath(context.extensionUri, 'media');
@@ -98,20 +102,28 @@ function createPaneProvider(context, settings, handlers) {
       webview.onDidReceiveMessage((message) => reportErrors(async () => {
         if (message.type === 'ready') postSettings();
         if (message.type === 'open') await handlers.open(String(message.url));
-        if (message.type === 'close') await handlers.open('');
-        if (message.type === 'paused') await handlers.setPaused(Boolean(message.value), { relay: false });
+        if (message.type === 'status') handlers.showStatus(message);
         if (message.type === 'setting' && PERSISTED_KEYS.includes(message.key)) {
           await settings().update(message.key, message.value, vscode.ConfigurationTarget.Global);
         }
       }));
-      webviewView.onDidDispose(() => { view = null; });
+      webviewView.onDidDispose(() => {
+        view = null;
+        handlers.showStatus({});
+      });
     },
     postSettings,
-    // Returns false when the pane isn't loaded, so the caller knows only state.json will carry the change.
-    relay(action, value) {
-      if (!view) return false;
-      post({ type: 'relay', action, value });
-      return true;
+    // A collapsed pane isn't loaded, so it is opened first; VS Code queues the message until its script runs.
+    async relay(action, value) {
+      if (!view) {
+        await vscode.commands.executeCommand('backgroundVideo.pane.focus');
+        await new Promise((resolve) => {
+          waitingForView.push(resolve);
+          setTimeout(resolve, PANE_WAIT_MS);
+        });
+      }
+      if (!view) throw new Error('the Player pane didn\'t open, so this window\'s player can\'t be reached. Open the Background Video side bar and try again.');
+      await post({ type: 'relay', action, value });
     },
   };
 }
@@ -119,57 +131,43 @@ function createPaneProvider(context, settings, handlers) {
 function activate(context) {
   const settings = () => vscode.workspace.getConfiguration('backgroundVideo');
   const library = new Library(context);
-  let pendingCommand = null;
 
-  // The page polls state.json, so the player follows settings and commands even when
-  // the pane isn't open. Each command has a new id so the page runs it once.
-  const writeState = async () => {
+  // The page polls state.json for the display preferences every window shares. It holds
+  // no URL, so a player from an older version of this extension reads it as "nothing playing".
+  const writeState = () => {
     const config = settings();
-    const url = config.get('url', '');
     const state = {
-      url,
-      authorization: url ? await library.authorizationFor(url) : '',
-      area: config.get('area', 'fullscreen'),
-      layer: config.get('seeThrough', true) ? 'behind' : 'over',
-      opacity: config.get('opacity', 0.4),
-      fit: config.get('fit', 'cover'),
-      volume: config.get('volume', 1),
-      paused: context.globalState.get('paused', false),
-      command: pendingCommand,
+      display: {
+        area: config.get('area', 'fullscreen'),
+        layer: config.get('seeThrough', true) ? 'behind' : 'over',
+        opacity: config.get('opacity', 0.4),
+        fit: config.get('fit', 'cover'),
+        volume: config.get('volume', 1),
+      },
+      shortcuts: config.get('shortcuts', {}),
     };
     try {
       writeAtomically(path.join(playerDir(), 'state.json'), JSON.stringify(state));
     } catch (error) {
       console.error('background-video: could not write state.json', error);
     }
-    updateStatusBar(state);
-  };
-
-  const sendCommand = (type, value) => {
-    pendingCommand = { id: Date.now(), type, value };
-    pane.relay(type, value);
-    writeState();
   };
 
   const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   statusBar.command = 'backgroundVideo.togglePlay';
   context.subscriptions.push(statusBar);
-  const updateStatusBar = (state) => {
-    if (!state.url) return statusBar.hide();
-    statusBar.text = state.paused ? '$(device-camera-video) $(play)' : '$(device-camera-video) $(debug-pause)';
-    statusBar.tooltip = `${state.paused ? 'Play' : 'Pause'} background video\n${state.url.replace(/\/\/[^@/]*@/, '//')}`;
-    statusBar.show();
-  };
 
   const handlers = {
-    async setPaused(paused, { relay = true } = {}) {
-      if (relay) pane.relay('paused', paused);
-      await context.globalState.update('paused', paused);
-      await writeState();
-    },
     async open(url) {
-      await context.globalState.update('paused', false);
-      await settings().update('url', url.trim(), vscode.ConfigurationTarget.Global);
+      const trimmed = url.trim();
+      await pane.relay('open', { url: trimmed, authorization: trimmed ? await library.authorizationFor(trimmed) : '' });
+    },
+    // The pane passes on this window's player status, e.g. { url, paused }.
+    showStatus(status) {
+      if (!status.url) return statusBar.hide();
+      statusBar.text = status.paused ? '$(device-camera-video) $(play)' : '$(device-camera-video) $(debug-pause)';
+      statusBar.tooltip = `${status.paused ? 'Play' : 'Pause'} background video\n${status.url}`;
+      statusBar.show();
     },
   };
   const pane = createPaneProvider(context, settings, handlers);
@@ -188,16 +186,16 @@ function activate(context) {
     if (url !== undefined) await handlers.open(url);
   });
   register('backgroundVideo.playUrl', (url) => handlers.open(url));
-  register('backgroundVideo.togglePlay', () => handlers.setPaused(!context.globalState.get('paused', false)));
-  register('backgroundVideo.skipForward', () => sendCommand('skip', 30));
-  register('backgroundVideo.skipBack', () => sendCommand('skip', -10));
-  register('backgroundVideo.nextAudioTrack', () => sendCommand('nextAudioTrack'));
+  register('backgroundVideo.togglePlay', () => pane.relay('togglePlay'));
+  register('backgroundVideo.skipForward', () => pane.relay('skip', 30));
+  register('backgroundVideo.skipBack', () => pane.relay('skip', -10));
+  register('backgroundVideo.nextAudioTrack', () => pane.relay('nextAudioTrack'));
   register('backgroundVideo.seek', async () => {
     const text = await vscode.window.showInputBox({ prompt: 'Go to time (h:mm:ss, m:ss or seconds)' });
     const seconds = text === undefined ? undefined : parseTime(text);
-    if (seconds !== undefined) sendCommand('seek', seconds);
+    if (seconds !== undefined) await pane.relay('seek', seconds);
   });
-  register('backgroundVideo.close', () => handlers.open(''));
+  register('backgroundVideo.close', () => pane.relay('close'));
   register('backgroundVideo.addSource', () => library.addSource());
   register('backgroundVideo.removeSource', (node) => library.removeSource(node));
   register('backgroundVideo.refreshLibrary', () => library.refresh());

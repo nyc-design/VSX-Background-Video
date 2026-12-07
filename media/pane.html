@@ -16,9 +16,9 @@
   <div class="now-playing">
     <div id="title" class="title">No video open</div>
     <vscode-toolbar-container class="transport">
-      <vscode-toolbar-button id="back" icon="debug-step-back" label="Back 10 seconds (Ctrl+Alt+,)" title="Back 10 seconds (Ctrl+Alt+,)"></vscode-toolbar-button>
-      <vscode-toolbar-button id="play" icon="play" label="Play (Ctrl+Alt+P)" title="Play (Ctrl+Alt+P)"></vscode-toolbar-button>
-      <vscode-toolbar-button id="forward" icon="debug-step-over" label="Forward 30 seconds (Ctrl+Alt+.)" title="Forward 30 seconds (Ctrl+Alt+.)"></vscode-toolbar-button>
+      <vscode-toolbar-button id="back" icon="debug-step-back" label="Back 10 seconds" title="Back 10 seconds"></vscode-toolbar-button>
+      <vscode-toolbar-button id="play" icon="play" label="Play" title="Play"></vscode-toolbar-button>
+      <vscode-toolbar-button id="forward" icon="debug-step-over" label="Forward 30 seconds" title="Forward 30 seconds"></vscode-toolbar-button>
       <vscode-toolbar-button id="close" icon="close" label="Close video" title="Close video"></vscode-toolbar-button>
     </vscode-toolbar-container>
     <input id="seek" class="slider" type="range" min="0" max="1" step="0.0005" value="0" disabled aria-label="Position">
@@ -53,6 +53,14 @@
       <input id="volume" class="slider" type="range" min="0" max="1" step="0.01">
       <vscode-label for="audio-track">Track</vscode-label>
       <vscode-single-select id="audio-track" disabled></vscode-single-select>
+    </div>
+  </details>
+
+  <details class="section" open>
+    <summary><span class="codicon codicon-chevron-right"></span>Subtitles</summary>
+    <div class="group">
+      <vscode-single-select id="subtitle-track" aria-label="Subtitles" disabled></vscode-single-select>
+      <div class="help">Text subtitles inside MKV files, shown as plain text. Image subtitles (PGS) aren't supported yet.</div>
     </div>
   </details>
 
