@@ -1,118 +1,113 @@
 // Runs in the workbench page. Demuxes the video with mediabunny over HTTP range
-// requests, decodes it with WebCodecs and draws it to a canvas, with audio through
-// Web Audio. No <video> element is used, so the page's `media-src 'self'` CSP
-// does not apply, and Safari can play MKV.
-import { ALL_FORMATS, AudioBufferSink, CanvasSink, Input, UrlSource } from 'mediabunny';
+// requests. Where the browser's Media Source Extensions take the video codec (Safari:
+// H.264 and HEVC), the video is remuxed into a muted <video> (see native-video.js);
+// otherwise it is decoded with WebCodecs and drawn to a canvas (see playback.js). Audio
+// always goes through Web Audio, so every audio codec works the same way on both paths.
+//
+// Each browser window plays on its own: what it plays lives in this page (and its
+// sessionStorage, so a reload resumes), and commands and display settings arrive only
+// through this window's side pane.
+//
+// With no video open, or a paused one, nothing here runs: no timer, no animation frame, no
+// observer, and the AudioContext (if any) is suspended. Only message and storage listeners wait.
+import { setSeeThrough } from './see-through.js';
+import { matchesShortcut, parseShortcut } from './shortcuts.js';
+import { DISPLAY_KEYS, PAGE_SOURCE, PANE_SOURCE, SKIP_BACK_SECONDS, SKIP_FORWARD_SECONDS, formatTime, isChildFrame, withoutCredentials } from './common.js';
 
-const stateUrl = new URL('state.json', import.meta.url).href;
-const POLL_MS = 500;
-const SAVE_POSITION_MS = 5000;
+// The player engine and mediabunny (about 775 KB together) load with the first video, not with every editor window.
+let engine = null;
+const loadEngine = async () => (engine ??= await Promise.all([import('mediabunny'), import('./playback.js'), import('./native-video.js')]));
 
-// Safari's WebCodecs has no decoder for these, so mediabunny's libavcodec
-// (WebAssembly) extensions load on demand, only when a file's audio needs one.
+// Safari's WebCodecs has no decoder for these, so WebAssembly decoders (mediabunny's
+// libavcodec extensions, and wasm-audio-decoders for FLAC and multichannel Opus)
+// load on demand, only when a file's audio needs one.
 const extensionDecoders = {
   ac3: () => import('@mediabunny/ac3').then((module) => module.registerAc3Decoder()),
   eac3: () => import('@mediabunny/ac3').then((module) => module.registerAc3Decoder()),
   dts: () => import('@mediabunny/dts').then((module) => module.registerDtsDecoder()),
   truehd: () => import('@mediabunny/truehd').then((module) => module.registerTrueHdDecoder()),
+  flac: () => import('./wasm-audio-decoders.js').then((module) => module.registerFlacDecoder()),
+  opus: () => import('./wasm-audio-decoders.js').then((module) => module.registerOpusDecoder()),
 };
+// Each decoder registers once per page: registering FLAC or Opus again would add a second decoder.
 const registeredDecoders = new Set();
 
-const formatTime = (seconds) => {
-  const whole = Math.max(0, Math.floor(seconds));
-  const hours = Math.floor(whole / 3600);
-  const minutes = String(Math.floor((whole % 3600) / 60)).padStart(hours ? 2 : 1, '0');
-  return `${hours ? `${hours}:` : ''}${minutes}:${String(whole % 60).padStart(2, '0')}`;
-};
-const positionKey = (url) => `background-video:position:${url}`;
+// UrlSource's cache must hold playback.js's read-ahead (96 MB at most) plus what's being decoded.
+const CACHE_BYTES = 128 * 2 ** 20;
+const SAVE_POSITION_MS = 5000;
+const STATUS_MS = 500;
+const SUBTITLE_MS = 100;
+const STATS_MS = 1000;
+const EDITOR_PART = '.monaco-workbench .part.editor';
+// The workbench gives each webview host iframe a URL with ?extensionId=<this id> (set by build.mjs).
+const EXTENSION_ID = __EXTENSION_ID__;
 
+const positionKey = (url) => `background-video:position:${withoutCredentials(url)}`;
+
+// Exactly one surface shows the picture: the canvas, or a native player's own <video>.
+// Each native player gets a fresh <video>, because Safari can leave a reused one black after its
+// MediaSource is replaced (an H.264 film, then an HEVC one), while the sound plays on.
 const canvas = document.createElement('canvas');
 canvas.style.cssText = 'position:fixed;pointer-events:none;display:none;object-fit:cover;';
-const drawingContext = canvas.getContext('2d');
+let videoElement = null;
+const surfaces = () => (videoElement ? [canvas, videoElement] : [canvas]);
+const activeSurface = () => videoElement ?? canvas;
+function createVideoElement() {
+  const element = document.createElement('video');
+  element.style.cssText = canvas.style.cssText;
+  canvas.after(element);
+  return element;
+}
+// Frees what the last video held on screen: its <video>, and the canvas's pixels.
+function clearSurfaces() {
+  videoElement?.remove();
+  videoElement = null;
+  canvas.width = canvas.height = 0;
+  canvas.style.display = 'none';
+}
 const label = document.createElement('div');
 label.style.cssText = 'position:fixed;pointer-events:none;z-index:99999;display:none;padding:4px 8px;border-radius:4px;'
   + 'font:12px system-ui,sans-serif;color:#fff;background:rgba(0,0,0,.6);transition:opacity .4s;';
-document.body.append(canvas, label);
+const subtitleBox = document.createElement('div');
+subtitleBox.style.cssText = 'position:fixed;pointer-events:none;z-index:99999;display:none;text-align:center;white-space:pre-line;'
+  + 'font-family:system-ui,sans-serif;font-weight:600;color:#fff;line-height:1.25;'
+  + 'text-shadow:0 0 3px #000,0 0 3px #000,1px 1px 2px #000,-1px -1px 2px #000;';
+// The stats overlay sits in the area's top-left corner, for diagnosing stutter.
+const statsBox = document.createElement('div');
+statsBox.style.cssText = 'position:fixed;pointer-events:none;z-index:99999;display:none;padding:6px 8px;border-radius:4px;white-space:pre;'
+  + 'font:11px ui-monospace,monospace;color:#fff;background:rgba(0,0,0,.7);';
+document.body.append(canvas, label, subtitleBox, statsBox);
 
-// See-through UI: with the video behind the UI, the theme's background colors are
-// made transparent by overriding their CSS variables, and the few containers that
-// paint a fixed color are cleared too. Borders keep the panes apart; syntax colors
-// and menus, dialogs and hovers keep the theme's colors.
-const CLEAR = 'transparent';
-const SEE_THROUGH_COLORS = {
-  'editor.background': CLEAR,
-  'editorGutter.background': CLEAR,
-  'editorPane.background': CLEAR,
-  'minimap.background': CLEAR,
-  'editorGroupHeader.tabsBackground': CLEAR,
-  'editorGroupHeader.noTabsBackground': CLEAR,
-  'tab.activeBackground': '#ffffff14',
-  'tab.inactiveBackground': CLEAR,
-  'tab.unfocusedActiveBackground': '#ffffff0a',
-  'tab.unfocusedInactiveBackground': CLEAR,
-  'breadcrumb.background': CLEAR,
-  'editorStickyScroll.background': '#00000099',
-  'sideBar.background': CLEAR,
-  'sideBarSectionHeader.background': CLEAR,
-  'sideBarTitle.background': CLEAR,
-  'sideBarStickyScroll.background': '#00000099',
-  'activityBar.background': CLEAR,
-  'panel.background': CLEAR,
-  'panelStickyScroll.background': '#00000099',
-  'terminal.background': CLEAR,
-  'statusBar.background': CLEAR,
-  'statusBar.noFolderBackground': CLEAR,
-  'titleBar.activeBackground': CLEAR,
-  'titleBar.inactiveBackground': CLEAR,
-  'welcomePage.background': CLEAR,
-  'editorGroup.border': '#ffffff26',
-  'sideBar.border': '#ffffff26',
-  'panel.border': '#ffffff26',
-  'activityBar.border': '#ffffff26',
-  'statusBar.border': '#ffffff26',
-  'titleBar.border': '#ffffff26',
-  'tab.border': '#ffffff1a',
-};
-const FIXED_BACKGROUNDS = [
-  '.monaco-workbench',
-  '.monaco-workbench .monaco-grid-view',
-  '.monaco-workbench .part',
-  '.monaco-workbench .part > .content',
-  '.monaco-workbench .split-view-view',
-  '.monaco-workbench .editor-group-container',
-  '.monaco-workbench .editor-container',
-  '.monaco-workbench .monaco-editor',
-  '.monaco-workbench .monaco-editor .margin',
-  '.monaco-workbench .monaco-editor-background',
-  '.monaco-workbench .monaco-editor .inputarea.ime-input',
-  '.monaco-workbench .xterm .xterm-viewport',
-];
-const seeThroughCss = `.monaco-workbench {--modern-ui-shell-background: transparent !important;${Object.entries(SEE_THROUGH_COLORS)
-  .map(([key, value]) => `--vscode-${key.replace('.', '-')}: ${value} !important;`).join('')}}
-${FIXED_BACKGROUNDS.join(',\n')} { background-color: transparent !important; }`;
-const seeThroughStyle = document.createElement('style');
-document.head.append(seeThroughStyle);
+// How the page shows the video: the shared backgroundVideo.* settings, which the pane passes on.
+// The last ones seen are kept in localStorage, so a reload looks right before the pane has loaded.
+const DISPLAY_STORAGE_KEY = 'background-video:display';
+const view = { opacity: 0.4, volume: 1, fit: 'cover', area: 'fullscreen', seeThrough: true, subtitleLayer: 'video' };
+let shortcuts = { togglePlay: 'Ctrl+Alt+P', skipForward: 'Ctrl+Alt+.', skipBack: 'Ctrl+Alt+,' };
+try {
+  const cached = JSON.parse(localStorage.getItem(DISPLAY_STORAGE_KEY) ?? '{}');
+  for (const key of DISPLAY_KEYS) if (cached[key] !== undefined) view[key] = cached[key];
+  if (cached.shortcuts) shortcuts = cached.shortcuts;
+} catch {
+  // Keep the defaults.
+}
+const SHORTCUT_COMMANDS = { togglePlay: ['togglePlay'], skipForward: ['skip', SKIP_FORWARD_SECONDS], skipBack: ['skip', -SKIP_BACK_SECONDS] };
+const parseShortcuts = () => Object.entries(SHORTCUT_COMMANDS)
+  .map(([name, command]) => [parseShortcut(shortcuts[name]), command])
+  .filter(([shortcut]) => shortcut);
+let parsedShortcuts = parseShortcuts();
 
-// Safari keeps an AudioContext suspended until a user gesture in the page, so the
-// first click or key press anywhere in the editor starts playback.
-const audioContext = new AudioContext();
-const gainNode = audioContext.createGain();
-gainNode.connect(audioContext.destination);
-const unlockAudio = () => { if (audioContext.state !== 'running') audioContext.resume(); };
-window.addEventListener('pointerdown', unlockAudio, true);
-window.addEventListener('keydown', unlockAudio, true);
-audioContext.addEventListener('statechange', () => { syncPlayback(); sendStatus(); });
-
-// What the page shows now. state.json and the side pane both change it; state.json
-// fields only apply when they change, so a live change from the pane isn't undone
-// by the next poll before the extension has saved it.
-const view = { opacity: 0.25, fit: 'cover', area: 'fullscreen', layer: 'over', volume: 1, paused: false };
-let polled = {};
-let openedUrl = '';
+// What this window plays. authorization is a Basic header for Library files, so it is
+// kept in sessionStorage (this tab only, gone when the tab closes), never localStorage.
+const SESSION_KEY = 'background-video:session';
+const WINDOW_KEY = 'background-video:window';
+let session = { url: '', authorization: '', paused: false, subtitle: -1 };
+const saveSession = () => sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
 let player = null;
+let subtitles = null;
+let subtitleTrack = null;
 let loading = false;
 let error = '';
-let lastCommandId;
+let statsVisible = false;
 let labelTimer;
 
 function showLabel(text, milliseconds = 2500) {
@@ -127,28 +122,186 @@ function showTime(prefix = '') {
   if (player) showLabel(`${prefix}${formatTime(player.time())} / ${formatTime(player.duration)}`);
 }
 
+// One AudioContext per page, made with the first video and never closed. Safari starts it only
+// from a click or key press in the page, and once it has started, resume() works without one.
+// It is suspended whenever nothing plays, which releases the audio hardware.
+let audioContext = null;
+let gainNode = null;
+let audioStarted = false;
+const wantsPlayback = () => Boolean(player) && !session.paused && !player.ended;
+const needsClick = () => Boolean(player) && !session.paused && !audioStarted;
+function audioOutput() {
+  if (!audioContext) {
+    audioContext = new AudioContext();
+    gainNode = audioContext.createGain();
+    gainNode.gain.value = view.volume;
+    gainNode.connect(audioContext.destination);
+    const gestures = new AbortController();
+    const startFromGesture = () => { if (wantsPlayback()) audioContext.resume(); };
+    window.addEventListener('pointerdown', startFromGesture, { capture: true, signal: gestures.signal });
+    window.addEventListener('keydown', startFromGesture, { capture: true, signal: gestures.signal });
+    audioContext.addEventListener('statechange', () => {
+      if (audioContext.state === 'running' && !audioStarted) {
+        audioStarted = true;
+        gestures.abort();
+      }
+      syncPlayback();
+      sendStatus();
+    });
+  }
+  return { context: audioContext, output: gainNode };
+}
+
+// Plays when wanted and the AudioContext runs; otherwise pauses and suspends the AudioContext.
+// A resume answers through statechange, which calls this again.
+function syncPlayback() {
+  if (!audioContext) return;
+  if (!wantsPlayback()) {
+    if (player?.playing) player.pause();
+    if (audioContext.state === 'running') audioContext.suspend();
+  } else if (audioContext.state !== 'running') {
+    audioContext.resume().catch(() => {});
+  } else if (!player.playing) {
+    player.play();
+  }
+}
+
 // "over" draws the video above the UI at partial opacity, which works with any theme.
-// "behind" draws it under the UI, for when the extension has made the theme's backgrounds transparent.
+// See-through draws it under the UI, and makes the theme's backgrounds transparent (see-through.js).
 function applyView() {
-  canvas.style.opacity = String(view.opacity);
-  canvas.style.objectFit = view.fit;
-  const behind = view.layer === 'behind' && Boolean(player);
-  canvas.style.zIndex = behind ? '-1' : '99998';
+  const behind = view.seeThrough && Boolean(player);
+  for (const surface of surfaces()) {
+    surface.style.opacity = String(view.opacity);
+    surface.style.objectFit = view.fit;
+    surface.style.zIndex = behind ? '-1' : '99998';
+  }
   document.body.style.background = behind ? '#000' : '';
-  seeThroughStyle.textContent = behind ? seeThroughCss : '';
-  gainNode.gain.value = view.volume;
+  setSeeThrough(behind);
+  // "video" paints subtitles in the video's layer at its opacity; "top" keeps them solid above the code.
+  const withVideo = view.subtitleLayer === 'video';
+  subtitleBox.style.zIndex = withVideo ? activeSurface().style.zIndex : '99999';
+  subtitleBox.style.opacity = withVideo ? String(view.opacity) : '1';
+  if (gainNode) gainNode.gain.value = view.volume;
   layout();
 }
 
-// Positions the canvas over the editor part or the whole window, and the label in that area's corner.
-function layout() {
-  const area = view.area === 'editor' ? document.querySelector('.monaco-workbench .part.editor') : null;
-  const rect = area ? area.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
-  Object.assign(canvas.style, { left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px` });
-  Object.assign(label.style, { right: `${window.innerWidth - rect.left - rect.width + 12}px`, bottom: `${window.innerHeight - rect.top - rect.height + 12}px` });
+function showSubtitles() {
+  const text = player && subtitleTrack ? subtitleTrack.text(player.time()) : '';
+  if (subtitleBox.textContent === text) return;
+  subtitleBox.textContent = text;
+  subtitleBox.style.display = text ? 'block' : 'none';
 }
-setInterval(layout, 500);
-window.addEventListener('resize', layout);
+
+// The editor part exists once the workbench has rendered, shortly after this script runs.
+let editorPart = document.querySelector(EDITOR_PART);
+if (!editorPart) {
+  const partObserver = new MutationObserver(() => {
+    editorPart = document.querySelector(EDITOR_PART);
+    if (!editorPart) return;
+    partObserver.disconnect();
+    if (player) resizeObserver.observe(editorPart);
+    layout();
+  });
+  partObserver.observe(document.body, { childList: true, subtree: true });
+}
+
+// The editor part or the whole window, in CSS pixels.
+function areaRect() {
+  return view.area === 'editor' && editorPart ? editorPart.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
+}
+
+// Positions the picture over the editor part or the whole window, and the label in that area's corner.
+// Styles are only written when the area moved, so an unchanged layout costs no restyle.
+let laidOut = '';
+function layout() {
+  const rect = areaRect();
+  const key = `${rect.left},${rect.top},${rect.width},${rect.height},${view.fit}`;
+  if (key === laidOut) return;
+  laidOut = key;
+  player?.resize({ rect, fit: view.fit });
+  for (const surface of surfaces()) Object.assign(surface.style, { left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px` });
+  Object.assign(label.style, { right: `${window.innerWidth - rect.left - rect.width + 12}px`, bottom: `${window.innerHeight - rect.top - rect.height + 12}px` });
+  Object.assign(subtitleBox.style, {
+    left: `${rect.left + rect.width * 0.1}px`,
+    width: `${rect.width * 0.8}px`,
+    bottom: `${window.innerHeight - rect.top - rect.height + rect.height * 0.06}px`,
+    fontSize: `${Math.min(44, Math.max(16, rect.height * 0.042))}px`,
+  });
+}
+// The editor part changes size without a window resize (side bar, panel), so it is observed too.
+const resizeObserver = new ResizeObserver(() => layout());
+
+// Listeners that only matter while a video is open, removed when it closes.
+let playerListeners = null;
+function watchPlayer(open) {
+  if (open === Boolean(playerListeners)) return;
+  if (!open) {
+    playerListeners.abort();
+    playerListeners = null;
+    resizeObserver.disconnect();
+    return;
+  }
+  playerListeners = new AbortController();
+  const { signal } = playerListeners;
+  resizeObserver.observe(document.documentElement);
+  if (editorPart) resizeObserver.observe(editorPart);
+  window.addEventListener('keydown', runShortcut, { capture: true, signal });
+  window.addEventListener('pagehide', savePosition, { signal });
+  // requestAnimationFrame stops in a hidden tab while audio keeps going, so redraw from the current time on return.
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) player?.resyncVideo(); }, { signal });
+}
+
+// A setInterval that runs only while wanted, e.g. the status clock while a video plays.
+function intervalWhile(milliseconds, callback) {
+  let timer = null;
+  return (wanted) => {
+    if (wanted && timer === null) timer = setInterval(callback, milliseconds);
+    if (!wanted && timer !== null) {
+      clearInterval(timer);
+      timer = null;
+    }
+  };
+}
+const savePosition = () => {
+  if (player && session.url) localStorage.setItem(positionKey(session.url), String(player.time()));
+};
+// The pane's clock and the saved position follow the film while it plays.
+const runStatusClock = intervalWhile(STATUS_MS, () => sendStatus());
+const runPositionSaver = intervalWhile(SAVE_POSITION_MS, savePosition);
+const runSubtitles = intervalWhile(SUBTITLE_MS, showSubtitles);
+const runStats = intervalWhile(STATS_MS, () => showStats());
+
+function updateTimers() {
+  const playing = Boolean(player?.playing);
+  runStatusClock(playing);
+  runPositionSaver(playing);
+  runSubtitles(playing && Boolean(subtitleTrack));
+  showSubtitles();
+  const showingStats = statsVisible && Boolean(player);
+  runStats(showingStats);
+  watchInput(showingStats);
+  if (!showingStats) statsBox.style.display = 'none';
+}
+
+// Called when a video opens or closes.
+function playerChanged() {
+  watchPlayer(Boolean(player));
+  applyView();
+  syncPlayback();
+  updateTimers();
+}
+
+// Called by the player when playback starts or stops. At the end of the film the window
+// counts as paused, and Play starts the film again.
+function playbackChanged() {
+  if (player?.ended && !session.paused) {
+    session.paused = true;
+    saveSession();
+    syncPlayback();
+  }
+  updateTimers();
+  sendStatus();
+}
 
 async function ensureDecoder(track) {
   const loader = extensionDecoders[track.codec];
@@ -157,43 +310,34 @@ async function ensureDecoder(track) {
   registeredDecoders.add(track.codec);
 }
 
-// fetch() can't take credentials in the URL, so https://user:password@host/path becomes a Basic header.
-function sourceFor(url) {
-  const parsed = new URL(url);
-  if (!parsed.username) return new UrlSource(url);
-  const authorization = `Basic ${btoa(`${decodeURIComponent(parsed.username)}:${decodeURIComponent(parsed.password)}`)}`;
-  parsed.username = parsed.password = '';
-  return new UrlSource(parsed.href, { requestInit: { headers: { Authorization: authorization } } });
-}
-
-async function open(url) {
-  player?.dispose();
+// Each call supersedes the one before: switching videos quickly must not leave an older
+// player running, drawing into the same picture.
+let openGeneration = 0;
+let openController = null;
+async function open(url, authorization) {
+  const generation = ++openGeneration;
+  openController?.abort();
+  const controller = new AbortController();
+  openController = controller;
+  const { signal } = controller;
+  const current = () => generation === openGeneration && !signal.aborted;
   player = null;
+  subtitles = null;
+  subtitleTrack = null;
   error = '';
-  canvas.style.display = 'none';
-  applyView();
-  if (!url) return;
-  loading = true;
+  clearSurfaces();
+  playerChanged();
+  loading = Boolean(url);
   sendStatus();
-  try {
-    const input = new Input({ formats: ALL_FORMATS, source: sourceFor(url) });
-    const videoTrack = await input.getPrimaryVideoTrack();
-    if (!videoTrack) throw new Error('the file has no video track');
-    if (!(await videoTrack.canDecode())) throw new Error(`this browser can't decode ${videoTrack.codec ?? videoTrack.internalCodecId} video`);
-    const audioTracks = [];
-    for (const track of await input.getAudioTracks()) {
-      await ensureDecoder(track);
-      if (await track.canDecode()) audioTracks.push(track);
-    }
-    if (url !== openedUrl) return input.dispose?.();
-    player = await createPlayer(input, videoTrack, audioTracks);
-    canvas.style.display = 'block';
-    applyView();
-    const saved = Number(localStorage.getItem(positionKey(url)));
-    if (saved > 0 && saved < player.duration - 5) await player.seekTo(saved);
-    syncPlayback();
-    showTime(audioContext.state === 'running' ? '' : 'Click in the editor to start · ');
-  } catch (caught) {
+  if (!url) return;
+
+  function fail(caught) {
+    if (!current()) return;
+    controller.abort();
+    player = null;
+    loading = false;
+    clearSurfaces();
+    playerChanged();
     console.error('background-video:', caught);
     const message = String(caught?.message ?? caught);
     const hint = /load failed|failed to fetch|network/i.test(message)
@@ -201,256 +345,323 @@ async function open(url) {
       : '';
     error = `${message}${hint}`;
     showLabel(`Background video: ${error}`, 10000);
-  } finally {
-    loading = false;
     sendStatus();
+  }
+  try {
+    loadSubtitles(url, authorization, current);
+    const [media, { createPlayer }, { nativeMimeType }] = await loadEngine();
+    signal.throwIfAborted();
+    const { ALL_FORMATS, Input, UrlSource } = media;
+    const requestInit = authorization ? { headers: { Authorization: authorization } } : {};
+    const input = new Input({ formats: ALL_FORMATS, source: new UrlSource(url, { requestInit, maxCacheSize: CACHE_BYTES, parallelism: 2 }) });
+    signal.addEventListener('abort', () => input.dispose(), { once: true });
+    const videoTrack = await input.getPrimaryVideoTrack();
+    signal.throwIfAborted();
+    if (!videoTrack) throw new Error('the file has no video track');
+    // WebCodecs and the canvas are used whenever the browser can decode the video, and a <video>
+    // only as the fallback. In Safari's native window fullscreen, a playing <video> makes macOS
+    // pace the whole window to the film (24 fps), so scrolling the editor stutters.
+    let nativeType = await nativeMimeType(videoTrack);
+    signal.throwIfAborted();
+    if (typeof VideoDecoder === 'function' || !nativeType) {
+      const canDecode = await videoTrack.canDecode();
+      signal.throwIfAborted();
+      if (canDecode) nativeType = null;
+      else if (!nativeType) {
+        const codec = videoTrack.codec ?? videoTrack.internalCodecId;
+        throw new Error(/mpeg2|mpeg-2/i.test(String(codec))
+          ? 'this is MPEG-2 video (DVD-era), which no browser can decode. Remux or re-encode it to H.264 or HEVC'
+          : `this browser can't decode ${codec} video`);
+      }
+    }
+    const audioTracks = [];
+    for (const track of await input.getAudioTracks()) {
+      signal.throwIfAborted();
+      await ensureDecoder(track);
+      signal.throwIfAborted();
+      if (await track.canDecode()) audioTracks.push(track);
+    }
+    signal.throwIfAborted();
+    if (nativeType) videoElement = createVideoElement();
+    const created = await createPlayer({
+      media,
+      input,
+      videoTrack,
+      audioTracks,
+      nativeType,
+      audio: audioOutput(),
+      canvas,
+      videoElement,
+      area: { rect: areaRect(), fit: view.fit },
+      signal,
+      onError: fail,
+      onChange: playbackChanged,
+      onNotice: showLabel,
+    });
+    if (!current()) return created.dispose();
+    player = created;
+    activeSurface().style.display = 'block';
+    laidOut = '';
+    playerChanged();
+    const saved = Number(localStorage.getItem(positionKey(url)));
+    if (saved > 0 && saved < player.duration - 5) player.seekTo(saved);
+    syncPlayback();
+    showTime(needsClick() ? 'Click in the editor to start · ' : '');
+  } catch (caught) {
+    fail(caught);
+  } finally {
+    if (current()) {
+      loading = false;
+      sendStatus();
+    }
   }
 }
 
-// Plays when wanted and the AudioContext is running; otherwise pauses.
-function syncPlayback() {
-  if (!player) return;
-  const shouldPlay = !view.paused && audioContext.state === 'running' && !player.ended;
-  if (shouldPlay && !player.playing) player.play();
-  if (!shouldPlay && player.playing) player.pause();
-}
-
-async function runCommand(type, value) {
-  if (!player) return;
-  if (type === 'skip') { await player.seekTo(player.time() + value); showTime(); }
-  if (type === 'seek') { await player.seekTo(value); showTime(); }
-  if (type === 'audioTrack') showLabel(player.setAudioTrack(value));
-  if (type === 'nextAudioTrack') showLabel(player.setAudioTrack(player.audioIndex + 1));
+// The subtitle list loads alongside the video, and the window's last choice is restored.
+async function loadSubtitles(url, authorization, current) {
+  let found = null;
+  try {
+    const { openSubtitles } = await import('./subtitles.js');
+    found = await openSubtitles(url, authorization);
+  } catch (caught) {
+    console.error('background-video: subtitles', caught);
+  }
+  if (!current()) return;
+  subtitles = found;
+  if (subtitles && session.subtitle >= 0) await selectSubtitle(session.subtitle, { quiet: true });
   sendStatus();
 }
 
-async function applyState(next) {
-  const previous = polled;
-  polled = next;
-  for (const key of ['opacity', 'fit', 'area', 'layer', 'volume']) {
-    if (next[key] !== undefined && next[key] !== previous[key]) view[key] = next[key];
+// index -1 turns subtitles off.
+async function selectSubtitle(index, { quiet = false } = {}) {
+  subtitleTrack = null;
+  session.subtitle = subtitles && index >= 0 && index < subtitles.tracks.length ? index : -1;
+  saveSession();
+  updateTimers();
+  if (session.subtitle < 0) {
+    if (!quiet) showLabel('Subtitles off');
+    return;
   }
-  applyView();
-  if (next.paused !== previous.paused) {
-    view.paused = next.paused;
-    syncPlayback();
-    if (previous.paused !== undefined) showTime(view.paused ? 'Paused · ' : '');
-  }
-  if (next.url !== openedUrl) {
-    openedUrl = next.url;
-    await open(next.url);
-  }
-  // The first poll only records the current command, so a reload doesn't replay an old seek.
-  const commandId = next.command?.id ?? null;
-  if (lastCommandId !== undefined && commandId !== null && commandId !== lastCommandId) {
-    lastCommandId = commandId;
-    await runCommand(next.command.type, next.command.value);
-  }
-  lastCommandId = commandId;
-}
-
-async function poll() {
+  const url = session.url;
   try {
-    const response = await fetch(`${stateUrl}?t=${Date.now()}`, { cache: 'no-store' });
-    if (response.ok) await applyState(await response.json());
+    const track = await subtitles.selectTrack(session.subtitle);
+    if (url !== session.url) return;
+    subtitleTrack = track;
+    updateTimers();
+    if (!quiet) showLabel(`Subtitles: ${track.label}`);
   } catch (caught) {
-    console.error('background-video: state poll failed', caught);
+    console.error('background-video: subtitles', caught);
+    showLabel(`Subtitles: ${caught?.message ?? caught}`, 6000);
   }
-  setTimeout(poll, POLL_MS);
 }
 
-// The side pane is a webview: a cross-origin frame inside this page. It sends
-// controls with postMessage, and this page answers each pane with its status.
+function setPaused(paused) {
+  session.paused = paused;
+  saveSession();
+  if (!paused && player.ended) player.seekTo(0);
+  syncPlayback();
+  showTime(paused ? 'Paused · ' : '');
+}
+
+function seek(seconds) {
+  player.seekTo(seconds);
+  savePosition();
+  showSubtitles();
+  syncPlayback();
+  showTime();
+}
+
+function openUrl(url, authorization) {
+  savePosition();
+  session = { url, authorization, paused: false, subtitle: -1 };
+  saveSession();
+  return open(url, authorization);
+}
+
+// Commands from this window's pane, and from the keyboard shortcuts.
+async function runCommand(type, value) {
+  if (type === 'open') return openUrl(String(value?.url ?? ''), String(value?.authorization ?? ''));
+  if (type === 'close') return openUrl('', '');
+  if (!player) return;
+  if (type === 'paused') setPaused(Boolean(value));
+  if (type === 'togglePlay') setPaused(!session.paused);
+  if (type === 'skip') seek(player.time() + Number(value));
+  if (type === 'seek') seek(Number(value));
+  if (type === 'audioTrack') showLabel(player.setAudioTrack(value));
+  if (type === 'nextAudioTrack') showLabel(player.setAudioTrack(player.audioIndex + 1));
+  if (type === 'subtitleTrack') await selectSubtitle(Number(value));
+}
+
+function runShortcut(event) {
+  for (const [shortcut, [type, value]] of parsedShortcuts) {
+    if (!matchesShortcut(event, shortcut)) continue;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    runCommand(type, value).then(sendStatus);
+    return;
+  }
+}
+
+// The saved settings, sent by the pane when it loads and whenever they change, and the
+// pane's own controls. A change is saved to localStorage, and the storage event passes it
+// to the other windows' pages: VS Code doesn't tell an open window about another window's
+// settings change.
+const currentDisplay = () => ({ ...Object.fromEntries(DISPLAY_KEYS.map((key) => [key, view[key]])), shortcuts });
+function applyDisplay(display, save = true) {
+  let changed = false;
+  for (const key of DISPLAY_KEYS) {
+    if (display[key] !== undefined && display[key] !== view[key]) {
+      view[key] = display[key];
+      changed = true;
+    }
+  }
+  if (display.shortcuts && JSON.stringify(display.shortcuts) !== JSON.stringify(shortcuts)) {
+    shortcuts = display.shortcuts;
+    parsedShortcuts = parseShortcuts();
+    changed = true;
+  }
+  if (!changed) return;
+  if (save) localStorage.setItem(DISPLAY_STORAGE_KEY, JSON.stringify(currentDisplay()));
+  applyView();
+  sendStatus();
+}
+window.addEventListener('storage', (event) => {
+  if (event.key !== DISPLAY_STORAGE_KEY || !event.newValue) return;
+  try {
+    applyDisplay(JSON.parse(event.newValue), false);
+  } catch {
+    // Ignore a malformed value.
+  }
+});
+
+// The side pane is a webview: a cross-origin frame inside this page. It sends controls with
+// postMessage, and this page answers each pane with its status. Each pane maps to its origin,
+// and is forgotten once its frame is gone.
 const panes = new Map();
-const PANE_TIMEOUT_MS = 6000;
+
+// The workbench gives each webview host iframe a URL with ?extensionId=..., which no webview
+// can change. A message counts only if it comes from a frame inside one of our host iframes.
+function isOwnPane(source) {
+  for (const iframe of document.querySelectorAll('iframe')) {
+    let extensionId;
+    try {
+      extensionId = new URL(iframe.src, location.href).searchParams.get('extensionId');
+    } catch {
+      continue;
+    }
+    if (extensionId?.toLowerCase() !== EXTENSION_ID) continue;
+    const host = iframe.contentWindow;
+    if (host && (host === source || isChildFrame(host, source))) return true;
+  }
+  return false;
+}
 function sendStatus() {
   const status = {
-    source: 'background-video-page',
-    url: openedUrl,
+    source: PAGE_SOURCE,
+    url: withoutCredentials(session.url),
     loading,
     error,
-    paused: view.paused,
+    paused: session.paused,
     playing: Boolean(player?.playing),
-    audioUnlocked: audioContext.state === 'running',
+    buffering: Boolean(player?.buffering),
+    needsClick: needsClick(),
     time: player ? player.time() : 0,
     duration: player ? player.duration : 0,
     tracks: player ? player.audioTrackLabels : [],
     audioIndex: player ? player.audioIndex : 0,
+    subtitles: subtitles ? subtitles.tracks : [],
+    subtitleIndex: session.subtitle,
+    stats: statsVisible,
+    display: currentDisplay(),
   };
-  for (const [pane, lastSeen] of panes) {
-    if (Date.now() - lastSeen > PANE_TIMEOUT_MS) panes.delete(pane);
-    else pane.postMessage(status, '*');
+  for (const [pane, origin] of panes) {
+    if (pane.closed) panes.delete(pane);
+    else pane.postMessage(status, origin);
   }
 }
-setInterval(sendStatus, 500);
 window.addEventListener('message', async (event) => {
   const message = event.data;
-  if (message?.source !== 'background-video-pane' || !event.source) return;
-  panes.set(event.source, Date.now());
+  if (message?.source !== PANE_SOURCE || !event.source || !isOwnPane(event.source)) return;
+  panes.set(event.source, event.origin);
   const { action, value } = message;
-  if (['opacity', 'fit', 'area', 'volume'].includes(action)) {
-    view[action] = value;
-    applyView();
+  if (DISPLAY_KEYS.includes(action)) applyDisplay({ [action]: value });
+  if (action === 'display' && value) applyDisplay(value);
+  if (action === 'stats') {
+    statsVisible = Boolean(value);
+    updateTimers();
   }
-  if (action === 'paused') {
-    view.paused = Boolean(value);
-    syncPlayback();
-  }
-  if (['skip', 'seek', 'audioTrack'].includes(action)) await runCommand(action, value);
+  await runCommand(action, value);
   sendStatus();
 });
 
-const savePosition = () => {
-  if (player && openedUrl) localStorage.setItem(positionKey(openedUrl), String(player.time()));
-};
-setInterval(() => { if (player?.playing) savePosition(); }, SAVE_POSITION_MS);
-window.addEventListener('pagehide', savePosition);
-// requestAnimationFrame stops in a hidden tab while audio keeps going, so redraw from the current time on return.
-document.addEventListener('visibilitychange', () => { if (!document.hidden) player?.resyncVideo(); });
-
-// Video frames come from CanvasSink and are drawn when the audio clock reaches them,
-// following mediabunny's dev/player.html example.
-async function createPlayer(input, videoTrack, audioTracks) {
-  const duration = await input.computeDuration();
-  canvas.width = videoTrack.displayWidth;
-  canvas.height = videoTrack.displayHeight;
-  const videoSink = new CanvasSink(videoTrack, { poolSize: 2 });
-  let audioIndex = 0;
-  let audioSink = audioTracks.length ? new AudioBufferSink(audioTracks[0]) : null;
-
-  const playback = { playing: false, ended: false, startTime: 0, timeAtStart: 0, seekId: 0, disposed: false };
-  let frameIterator = null;
-  let currentFrame = null;
-  let nextFrame = null;
-  let audioIterator = null;
-  const queuedAudioNodes = new Set();
-
-  const time = () => (playback.playing ? audioContext.currentTime - playback.startTime + playback.timeAtStart : playback.timeAtStart);
-
-  async function seekFrames() {
-    const seekId = ++playback.seekId;
-    await frameIterator?.return();
-    frameIterator = videoSink.canvases(time());
-    const first = (await frameIterator.next()).value;
-    const second = (await frameIterator.next()).value;
-    if (seekId !== playback.seekId) return;
-    currentFrame = first;
-    nextFrame = second;
-    if (currentFrame) drawingContext.drawImage(currentFrame.canvas, 0, 0);
+// The stats overlay: the player's counters, and how often this page gets animation frames.
+// Page callback cadence is observable; macOS display presentation is not.
+const pageFrames = { count: 0, start: 0, worstInput: 0, pendingInput: 0, running: false };
+function countPageFrame(now) {
+  if (!statsVisible || !player) {
+    Object.assign(pageFrames, { count: 0, start: 0, worstInput: 0, pendingInput: 0, running: false });
+    return;
   }
-
-  async function runAudio() {
-    const iterator = audioIterator;
-    try {
-      for await (const { buffer, timestamp } of iterator) {
-        if (iterator !== audioIterator || playback.disposed) return;
-        const node = audioContext.createBufferSource();
-        node.buffer = buffer;
-        node.connect(gainNode);
-        const startAt = playback.startTime + timestamp - playback.timeAtStart;
-        if (startAt >= audioContext.currentTime) node.start(startAt);
-        else node.start(audioContext.currentTime, audioContext.currentTime - startAt);
-        queuedAudioNodes.add(node);
-        node.onended = () => queuedAudioNodes.delete(node);
-        // Stay about a second ahead of the clock.
-        while (timestamp - time() >= 1 && iterator === audioIterator) {
-          await new Promise((resolve) => setTimeout(resolve, 100));
-        }
-      }
-    } catch (error) {
-      if (!playback.disposed) console.error('background-video: audio', error);
-    }
+  pageFrames.count += 1;
+  if (pageFrames.pendingInput) pageFrames.worstInput = Math.max(pageFrames.worstInput, now - pageFrames.pendingInput);
+  pageFrames.pendingInput = 0;
+  requestAnimationFrame(countPageFrame);
+}
+let inputListeners = null;
+function watchInput(enabled) {
+  if (enabled === Boolean(inputListeners)) return;
+  if (!enabled) {
+    inputListeners.abort();
+    inputListeners = null;
+    return;
   }
-
-  function stopAudio() {
-    audioIterator?.return();
-    audioIterator = null;
-    for (const node of queuedAudioNodes) node.stop();
-    queuedAudioNodes.clear();
+  inputListeners = new AbortController();
+  const noteInput = (event) => { if (pageFrames.running && !pageFrames.pendingInput) pageFrames.pendingInput = event.timeStamp; };
+  for (const type of ['keydown', 'wheel', 'pointerdown']) window.addEventListener(type, noteInput, { capture: true, passive: true, signal: inputListeners.signal });
+}
+function showStats() {
+  const rect = activeSurface().getBoundingClientRect();
+  Object.assign(statsBox.style, { display: 'block', left: `${rect.left + 12}px`, top: `${rect.top + 40}px` });
+  const now = performance.now();
+  const cadence = pageFrames.start ? Math.round(pageFrames.count * 1000 / (now - pageFrames.start)) : '…';
+  statsBox.textContent = `${player.takeStatsLine()}\npage ${cadence} callbacks/s · input→callback ${Math.round(pageFrames.worstInput)} ms`;
+  if (!pageFrames.running) {
+    pageFrames.running = true;
+    requestAnimationFrame(countPageFrame);
   }
-
-  async function renderFrame() {
-    const now = time();
-    if (now >= duration && playback.playing) {
-      api.pause();
-      playback.ended = true;
-      showLabel('Finished');
-      return;
-    }
-    let advanced = false;
-    while (currentFrame && nextFrame && nextFrame.timestamp <= now) {
-      const seekId = playback.seekId;
-      currentFrame = nextFrame;
-      advanced = true;
-      const following = (await frameIterator.next()).value;
-      if (seekId !== playback.seekId) break;
-      nextFrame = following;
-    }
-    if (advanced) drawingContext.drawImage(currentFrame.canvas, 0, 0);
-  }
-
-  async function render() {
-    if (playback.disposed) return;
-    try {
-      await renderFrame();
-    } catch (error) {
-      // Disposing the input mid-decode rejects pending reads; that is expected.
-      if (!playback.disposed) console.error('background-video: video', error);
-    }
-    requestAnimationFrame(render);
-  }
-
-  const api = {
-    duration,
-    time,
-    get playing() { return playback.playing; },
-    get ended() { return playback.ended; },
-    play() {
-      playback.startTime = audioContext.currentTime;
-      playback.playing = true;
-      if (audioSink) {
-        audioIterator = audioSink.buffers(playback.timeAtStart);
-        runAudio();
-      }
-    },
-    pause() {
-      playback.timeAtStart = time();
-      playback.playing = false;
-      stopAudio();
-    },
-    async seekTo(seconds) {
-      if (playback.playing) api.pause();
-      playback.timeAtStart = Math.min(Math.max(0, seconds), duration);
-      playback.ended = false;
-      await seekFrames();
-      savePosition();
-      syncPlayback();
-    },
-    async resyncVideo() {
-      await seekFrames();
-    },
-    get audioIndex() { return audioIndex; },
-    audioTrackLabels: audioTracks.map((track, index) => `${index + 1}. ${track.codec} ${track.numberOfChannels}ch ${track.languageCode ?? ''}`.trim()),
-    setAudioTrack(index) {
-      if (!audioTracks.length) return 'No playable audio track';
-      const wasPlaying = playback.playing;
-      if (wasPlaying) api.pause();
-      audioIndex = ((index % audioTracks.length) + audioTracks.length) % audioTracks.length;
-      audioSink = new AudioBufferSink(audioTracks[audioIndex]);
-      if (wasPlaying) api.play();
-      return `Audio ${api.audioTrackLabels[audioIndex]}`;
-    },
-    dispose() {
-      playback.disposed = true;
-      api.pause();
-      frameIterator?.return();
-      input.dispose?.();
-    },
-  };
-
-  await seekFrames();
-  requestAnimationFrame(render);
-  return api;
+  Object.assign(pageFrames, { count: 0, start: now, worstInput: 0 });
 }
 
-poll();
+// A duplicated tab inherits this tab's sessionStorage, so it would play the same video.
+// Each tab claims a window id; a tab whose id another open tab already holds starts empty.
+async function restoreSession() {
+  const instance = crypto.randomUUID();
+  let windowId = sessionStorage.getItem(WINDOW_KEY);
+  let duplicate = false;
+  const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('background-video') : null;
+  if (channel) {
+    channel.onmessage = ({ data }) => {
+      if (data?.type === 'claim' && data.windowId === windowId && data.instance !== instance) channel.postMessage({ type: 'taken', to: data.instance });
+      if (data?.type === 'taken' && data.to === instance) duplicate = true;
+    };
+    if (windowId) {
+      channel.postMessage({ type: 'claim', windowId, instance });
+      // A busy tab can be slow to answer, so wait a full second; this only delays resuming after a reload.
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  }
+  if (!windowId || duplicate) {
+    windowId = crypto.randomUUID();
+    sessionStorage.setItem(WINDOW_KEY, windowId);
+    sessionStorage.removeItem(SESSION_KEY);
+  }
+  try {
+    session = { ...session, ...JSON.parse(sessionStorage.getItem(SESSION_KEY) ?? '{}') };
+  } catch {
+    // Keep the empty session.
+  }
+  if (session.url) await open(session.url, session.authorization);
+}
+
+applyView();
+restoreSession();

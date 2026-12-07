@@ -1,15 +1,23 @@
 const vscode = require('vscode');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { Library } = require('./library');
+const { DISPLAY_KEYS, PLAYER_NOT_RUNNING, SKIP_BACK_SECONDS, SKIP_FORWARD_SECONDS, withoutCredentials } = require('./common.js');
 
 const BLOCK_START = '<!-- background-video-start -->';
 const BLOCK_END = '<!-- background-video-end -->';
 const BLOCK_PATTERN = /<!-- background-video-start -->[\s\S]*?<!-- background-video-end -->\n?/g;
 
-// The editor serves files under its app root to the page, so the player and its
-// state file live next to workbench.html. The page's CSP allows same-origin scripts.
+// The editor serves files under its app root to the page, so the player lives next to
+// workbench.html. The page's CSP allows same-origin scripts.
 const workbenchDir = () => path.join(vscode.env.appRoot, 'out', 'vs', 'code', 'browser', 'workbench');
 const playerDir = () => path.join(workbenchDir(), 'background-video');
+
+// Lists what the installed player directory holds, e.g. { build: '3f9c…', files: ['player.js', 'chunk-XIJOMZF5.js'] }.
+const BUILD_FILE = '.build.json';
+// Set by Remove Player from Editor, so activation doesn't put the player back on the next start.
+const REMOVED_KEY = 'playerRemoved';
 
 function writeAtomically(file, content) {
   const temporary = `${file}.${process.pid}.tmp`;
@@ -17,23 +25,63 @@ function writeAtomically(file, content) {
   fs.renameSync(temporary, file);
 }
 
+function copyAtomically(from, to) {
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  const temporary = `${to}.${process.pid}.tmp`;
+  fs.copyFileSync(from, temporary);
+  fs.renameSync(temporary, to);
+}
+
+// Relative paths of the files under directory, sorted, e.g. ['chunk-XIJOMZF5.js', 'player.js'].
+function listFiles(directory) {
+  if (!fs.existsSync(directory)) return [];
+  return fs.readdirSync(directory, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.relative(directory, path.join(entry.parentPath ?? entry.path, entry.name)))
+    .sort();
+}
+
+// A hash of the built player. The version alone misses a rebuild that keeps it, and then the
+// old files stay installed and the browser keeps serving its cached player.js.
+function buildId(directory, files) {
+  const hash = crypto.createHash('sha256');
+  for (const name of files) hash.update(name).update('\0').update(fs.readFileSync(path.join(directory, name))).update('\0');
+  return hash.digest('hex').slice(0, 16);
+}
+
+function readInstalledBuild(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
 // Copies the player into the app root and adds its <script> tag to workbench.html.
 // Returns true when workbench.html changed, which takes a window reload to apply.
 function installPlayer(context) {
-  const version = context.extension.packageJSON.version;
+  const source = path.join(context.extensionPath, 'dist', 'player');
+  const files = listFiles(source);
+  const build = buildId(source, files);
   const target = playerDir();
-  const versionFile = path.join(target, '.version');
-  if (!fs.existsSync(versionFile) || fs.readFileSync(versionFile, 'utf8') !== version) {
-    for (const name of fs.existsSync(target) ? fs.readdirSync(target) : []) {
-      if (name.endsWith('.js')) fs.rmSync(path.join(target, name));
+  const buildFile = path.join(target, BUILD_FILE);
+  const installed = readInstalledBuild(buildFile);
+  if (installed?.build !== build) {
+    for (const name of files) copyAtomically(path.join(source, name), path.join(target, name));
+    // A window that hasn't reloaded still runs the previous build and imports some of its chunks
+    // only when a film needs them (an AC-3 decoder, say), so that build's files stay one more round.
+    // Older files go, including .version and state.json from versions before 0.4.9.
+    const keep = new Set([...files, ...(installed?.files ?? []), BUILD_FILE]);
+    for (const name of listFiles(target)) {
+      if (!keep.has(name) && !name.endsWith('.tmp')) fs.rmSync(path.join(target, name), { force: true });
     }
-    fs.cpSync(path.join(context.extensionPath, 'dist', 'player'), target, { recursive: true });
-    fs.writeFileSync(versionFile, version);
+    writeAtomically(buildFile, JSON.stringify({ build, files }));
   }
 
   const htmlFile = path.join(workbenchDir(), 'workbench.html');
   const original = fs.readFileSync(htmlFile, 'utf8');
-  const scriptUrl = `{{WORKBENCH_WEB_BASE_URL}}/out/vs/code/browser/workbench/background-video/player.js?v=${version}`;
+  if (!original.includes('</html>')) throw new Error(`${htmlFile} has no </html> to add the player before`);
+  const scriptUrl = `{{WORKBENCH_WEB_BASE_URL}}/out/vs/code/browser/workbench/background-video/player.js?v=${build}`;
   const patched = original
     .replace(BLOCK_PATTERN, '')
     .replace('</html>', `${BLOCK_START}\n<script type="module" src="${scriptUrl}"></script>\n${BLOCK_END}\n</html>`);
@@ -50,154 +98,232 @@ function uninstallPlayer() {
   fs.rmSync(playerDir(), { recursive: true, force: true });
 }
 
-// "1:02:03", "2:03" or "123" to seconds.
+// "1:02:03", "2:03" or "123" to seconds; anything else, including "", to undefined.
 function parseTime(text) {
-  const parts = text.trim().split(':').map(Number);
-  if (!parts.length || parts.some((part) => !Number.isFinite(part) || part < 0)) return undefined;
-  return parts.reduce((total, part) => total * 60 + part, 0);
+  const parts = text.trim().split(':');
+  if (parts.some((part) => !/^\d+(\.\d+)?$/.test(part))) return undefined;
+  return parts.reduce((total, part) => total * 60 + Number(part), 0);
 }
 
-const PERSISTED_KEYS = ['opacity', 'volume', 'fit', 'area', 'seeThrough'];
+// What the player is asked to open. https://user:password@host/path becomes a Basic header here,
+// so the password never travels in the URL to the page, its status, the pane or the status bar.
+// Other URLs get their Library source's credentials, if any.
+async function playRequest(url, library) {
+  if (!url) return { url: '', authorization: '' };
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    parsed = null;
+  }
+  // The message leaves the URL out, because it may hold a password.
+  if (!parsed || !/^https?:$/.test(parsed.protocol)) throw new Error('that isn\'t an http(s) URL. Enter the full address of a video, starting with https://.');
+  if (!parsed.username && !parsed.password) return { url: parsed.href, authorization: await library.authorizationFor(parsed.href) };
+  const authorization = `Basic ${Buffer.from(`${decodeURIComponent(parsed.username)}:${decodeURIComponent(parsed.password)}`).toString('base64')}`;
+  return { url: withoutCredentials(parsed.href), authorization };
+}
 
-// The pane's controls talk to the player in the page directly (see media/pane.js).
-// This provider only loads the pane and saves what it changes into the settings.
-function createPaneProvider(context, settings, setPaused) {
+const PANE_WAIT_MS = 5000;
+// The pane holds a command for up to PAGE_WAIT_MS (6 s, in src/pane.js) until the page answers it,
+// then says whether it went through; this waits a little longer for that answer.
+const RELAY_ANSWER_MS = 8000;
+
+// Waits for start(resolve) to call resolve, or gives fallback after milliseconds.
+async function settleWithin(milliseconds, fallback, start) {
+  let timer;
+  try {
+    return await new Promise((resolve) => {
+      timer = setTimeout(() => resolve(fallback), milliseconds);
+      start(resolve);
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Shows failures instead of dropping them. For example, VS Code refuses every settings
+// write while settings.json has a syntax error, and then Open and Close would do nothing.
+async function reportErrors(action) {
+  try {
+    return await action();
+  } catch (error) {
+    console.error('background-video:', error);
+    vscode.window.showErrorMessage(`Background Video: ${error?.message ?? error}`);
+    return undefined;
+  }
+}
+
+// The Player view. Its controls talk to the player in the page directly with
+// postMessage (see src/pane.js). The extension saves what should persist, and sends
+// this window's commands (Library clicks, palette commands) through the pane, the
+// only path that reaches this window's page and no other.
+function createPaneProvider(context, settings, handlers) {
   let view = null;
-  const postSettings = () => {
-    if (!view) return;
-    const config = settings();
-    view.webview.postMessage({ type: 'settings', settings: Object.fromEntries(['url', ...PERSISTED_KEYS].map((key) => [key, config.get(key)])) });
+  // True once the pane's script listens for messages; VS Code drops messages posted before that.
+  let ready = false;
+  let nextRelayId = 1;
+  const waitingForReady = [];
+  const relayAnswers = new Map();
+  const post = (message) => view?.webview.postMessage(message);
+  const answerAllRelays = (answer) => {
+    for (const resolve of relayAnswers.values()) resolve(answer);
+    relayAnswers.clear();
   };
-  const provider = {
+  const postSettings = () => {
+    const config = settings();
+    post({ type: 'settings', settings: Object.fromEntries(['url', 'shortcuts', ...DISPLAY_KEYS].map((key) => [key, config.get(key)])) });
+  };
+  return {
     resolveWebviewView(webviewView) {
       view = webviewView;
+      ready = false;
       const { webview } = webviewView;
-      const media = vscode.Uri.joinPath(context.extensionUri, 'media');
-      webview.options = { enableScripts: true, localResourceRoots: [media] };
-      const script = webview.asWebviewUri(vscode.Uri.joinPath(media, 'pane.js'));
-      const style = webview.asWebviewUri(vscode.Uri.joinPath(media, 'pane.css'));
+      const paneDir = vscode.Uri.joinPath(context.extensionUri, 'dist', 'pane');
+      const mediaDir = vscode.Uri.joinPath(context.extensionUri, 'media');
+      webview.options = { enableScripts: true, localResourceRoots: [paneDir, mediaDir] };
+      const asset = (directory, name) => webview.asWebviewUri(vscode.Uri.joinPath(directory, name)).toString();
       webview.html = fs.readFileSync(path.join(context.extensionPath, 'media', 'pane.html'), 'utf8')
         .replaceAll('{{cspSource}}', webview.cspSource)
-        .replace('{{script}}', script.toString())
-        .replace('{{style}}', style.toString());
-      webview.onDidReceiveMessage(async (message) => {
-        if (message.type === 'ready') postSettings();
-        if (message.type === 'open') {
-          await context.globalState.update('paused', false);
-          await settings().update('url', String(message.url).trim(), vscode.ConfigurationTarget.Global);
+        .replace('{{codicons}}', asset(paneDir, 'codicon.css'))
+        .replace('{{style}}', asset(mediaDir, 'pane.css'))
+        .replace('{{script}}', asset(paneDir, 'pane.js'));
+      webview.onDidReceiveMessage((message) => reportErrors(async () => {
+        if (message.type === 'ready') {
+          ready = true;
+          for (const resolve of waitingForReady.splice(0)) resolve();
+          postSettings();
         }
-        if (message.type === 'close') await settings().update('url', '', vscode.ConfigurationTarget.Global);
-        if (message.type === 'paused') await setPaused(Boolean(message.value));
-        if (message.type === 'setting' && PERSISTED_KEYS.includes(message.key)) {
+        if (message.type === 'relayed') {
+          relayAnswers.get(message.id)?.(message);
+          relayAnswers.delete(message.id);
+        }
+        if (message.type === 'open') await handlers.open(String(message.url));
+        if (message.type === 'status') handlers.showStatus(message);
+        if (message.type === 'setting' && DISPLAY_KEYS.includes(message.key)) {
           await settings().update(message.key, message.value, vscode.ConfigurationTarget.Global);
         }
+      }));
+      webviewView.onDidDispose(() => {
+        view = null;
+        ready = false;
+        answerAllRelays({ ok: false, error: 'the Player pane closed before passing the command on.' });
+        handlers.showStatus({});
       });
-      webviewView.onDidDispose(() => { view = null; });
     },
     postSettings,
+    isReady: () => ready,
+    // A collapsed pane isn't loaded, so it is opened first and the command waits for its script.
+    // The pane answers each command once the page has it, so a lost one shows an error.
+    async relay(action, value) {
+      if (!ready) {
+        if (!view) await vscode.commands.executeCommand('backgroundVideo.pane.focus');
+        await settleWithin(PANE_WAIT_MS, undefined, (resolve) => waitingForReady.push(resolve));
+      }
+      if (!ready) throw new Error('the Player pane didn\'t open, so this window\'s player can\'t be reached. Open the Background Video side bar and try again.');
+      const id = nextRelayId++;
+      const answer = await settleWithin(RELAY_ANSWER_MS, { ok: false }, (resolve) => {
+        relayAnswers.set(id, resolve);
+        Promise.resolve(post({ type: 'relay', id, action, value })).then((delivered) => {
+          if (!delivered) resolve({ ok: false, error: 'the Player pane didn\'t take the command. Open the Background Video side bar and try again.' });
+        }, () => resolve({ ok: false }));
+      });
+      relayAnswers.delete(id);
+      if (!answer.ok) throw new Error(answer.error || PLAYER_NOT_RUNNING);
+    },
   };
-  return provider;
 }
 
 function activate(context) {
   const settings = () => vscode.workspace.getConfiguration('backgroundVideo');
-  let pendingCommand = null;
-
-  // The page polls state.json, so playback state and one-shot commands (seek, skip)
-  // reach it without a reload. Each command has a new id so the page runs it once.
-  const writeState = () => {
-    const config = settings();
-    const url = config.get('url', '');
-    const seeThrough = Boolean(url) && config.get('seeThrough', true);
-    const state = {
-      url,
-      area: config.get('area', 'fullscreen'),
-      layer: seeThrough ? 'behind' : 'over',
-      opacity: config.get('opacity', 0.4),
-      fit: config.get('fit', 'cover'),
-      volume: config.get('volume', 1),
-      paused: context.globalState.get('paused', false),
-      command: pendingCommand,
-    };
-    try {
-      writeAtomically(path.join(playerDir(), 'state.json'), JSON.stringify(state));
-    } catch (error) {
-      console.error('background-video: could not write state.json', error);
-    }
-    updateStatusBar(state);
-  };
-
-  const sendCommand = (type, value) => {
-    pendingCommand = { id: Date.now(), type, value };
-    writeState();
-  };
+  const library = new Library(context);
 
   const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   statusBar.command = 'backgroundVideo.togglePlay';
   context.subscriptions.push(statusBar);
-  const updateStatusBar = (state) => {
-    if (!state.url) return statusBar.hide();
-    statusBar.text = state.paused ? '$(device-camera-video) $(play)' : '$(device-camera-video) $(debug-pause)';
-    statusBar.tooltip = `${state.paused ? 'Play' : 'Pause'} background video\n${state.url.replace(/\/\/[^@/]*@/, '//')}`;
-    statusBar.show();
+
+  const handlers = {
+    async open(url) {
+      const request = await playRequest(String(url ?? '').trim(), library);
+      // Opening a video after Remove Player from Editor puts the player back.
+      if (request.url && context.globalState.get(REMOVED_KEY)) {
+        await context.globalState.update(REMOVED_KEY, false);
+        installAndOfferReload();
+      }
+      await pane.relay('open', request);
+    },
+    // The pane passes on this window's player status, e.g. { url, paused }.
+    showStatus(status) {
+      if (!status.url) return statusBar.hide();
+      statusBar.text = status.paused ? '$(device-camera-video) $(play)' : '$(device-camera-video) $(debug-pause)';
+      statusBar.tooltip = `${status.paused ? 'Play' : 'Pause'} background video\n${withoutCredentials(status.url)}`;
+      statusBar.show();
+    },
   };
+  const pane = createPaneProvider(context, settings, handlers);
+  context.subscriptions.push(
+    vscode.window.registerWebviewViewProvider('backgroundVideo.pane', pane, { webviewOptions: { retainContextWhenHidden: true } }),
+    vscode.window.createTreeView('backgroundVideo.library', { treeDataProvider: library, showCollapseAll: true }),
+  );
 
-  const setPaused = async (paused) => {
-    await context.globalState.update('paused', paused);
-    writeState();
-  };
-
-  const pane = createPaneProvider(context, settings, setPaused);
-  context.subscriptions.push(vscode.window.registerWebviewViewProvider('backgroundVideo.pane', pane, {
-    webviewOptions: { retainContextWhenHidden: true },
-  }));
-
-  const register = (id, handler) => context.subscriptions.push(vscode.commands.registerCommand(id, handler));
+  const register = (id, handler) => context.subscriptions.push(vscode.commands.registerCommand(id, (...args) => reportErrors(() => handler(...args))));
   register('backgroundVideo.open', async () => {
     const url = await vscode.window.showInputBox({
       prompt: 'Video URL (MKV or MP4). Use https://user:password@host/path for Basic auth.',
       value: settings().get('url', ''),
       ignoreFocusOut: true,
     });
-    if (url === undefined) return;
-    await context.globalState.update('paused', false);
-    await settings().update('url', url.trim(), vscode.ConfigurationTarget.Global);
+    if (url !== undefined) await handlers.open(url);
   });
-  register('backgroundVideo.togglePlay', () => setPaused(!context.globalState.get('paused', false)));
-  register('backgroundVideo.skipForward', () => sendCommand('skip', 30));
-  register('backgroundVideo.skipBack', () => sendCommand('skip', -10));
-  register('backgroundVideo.nextAudioTrack', () => sendCommand('nextAudioTrack'));
+  register('backgroundVideo.playUrl', (url) => handlers.open(url));
+  register('backgroundVideo.togglePlay', () => pane.relay('togglePlay'));
+  register('backgroundVideo.skipForward', () => pane.relay('skip', SKIP_FORWARD_SECONDS));
+  register('backgroundVideo.skipBack', () => pane.relay('skip', -SKIP_BACK_SECONDS));
+  register('backgroundVideo.nextAudioTrack', () => pane.relay('nextAudioTrack'));
   register('backgroundVideo.seek', async () => {
-    const text = await vscode.window.showInputBox({ prompt: 'Go to time (h:mm:ss, m:ss or seconds)' });
+    const text = await vscode.window.showInputBox({
+      prompt: 'Go to time (h:mm:ss, m:ss or seconds)',
+      validateInput: (value) => (parseTime(value) === undefined ? 'Enter a time such as 1:02:03, 2:03 or 123.' : undefined),
+    });
     const seconds = text === undefined ? undefined : parseTime(text);
-    if (seconds !== undefined) sendCommand('seek', seconds);
+    if (seconds !== undefined) await pane.relay('seek', seconds);
   });
-  register('backgroundVideo.close', () => settings().update('url', '', vscode.ConfigurationTarget.Global));
+  register('backgroundVideo.close', () => pane.relay('close'));
+  register('backgroundVideo.addSource', () => library.addSource());
+  register('backgroundVideo.removeSource', (node) => library.removeSource(node));
+  register('backgroundVideo.refreshLibrary', () => library.refresh());
   register('backgroundVideo.uninstall', async () => {
     uninstallPlayer();
-    const choice = await vscode.window.showInformationMessage('Background Video was removed from the editor. Reload to finish.', 'Reload');
+    await context.globalState.update(REMOVED_KEY, true);
+    // The page keeps the loaded player until it reloads, so stop its video now rather than
+    // requiring a reload. A pane that isn't open has no player to stop in this window.
+    const stopped = pane.isReady() && (await pane.relay('close').then(() => true, () => false));
+    const message = stopped
+      ? 'Background Video was removed from the editor and its video stopped. Reload to unload the player too. Opening a video adds it back.'
+      : 'Background Video was removed from the editor. Reload to finish. Opening a video adds it back.';
+    const choice = await vscode.window.showInformationMessage(message, 'Reload');
     if (choice) vscode.commands.executeCommand('workbench.action.reloadWindow');
   });
 
   context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((event) => {
-    if (!event.affectsConfiguration('backgroundVideo')) return;
-    writeState();
-    pane.postSettings();
+    if (event.affectsConfiguration('backgroundVideo.webdavSources')) library.refresh();
+    if (event.affectsConfiguration('backgroundVideo')) pane.postSettings();
   }));
 
-  let changed = false;
-  try {
-    changed = installPlayer(context);
-  } catch (error) {
-    vscode.window.showErrorMessage(`Background Video could not install its player into ${workbenchDir()}: ${error.message}`);
-    return;
+  function installAndOfferReload() {
+    let changed = false;
+    try {
+      changed = installPlayer(context);
+    } catch (error) {
+      vscode.window.showErrorMessage(`Background Video could not install its player into ${workbenchDir()}: ${error.message}`);
+      return;
+    }
+    if (changed) {
+      vscode.window.showInformationMessage('Background Video was added to the editor. Reload to start it.', 'Reload').then((choice) => {
+        if (choice) vscode.commands.executeCommand('workbench.action.reloadWindow');
+      });
+    }
   }
-  writeState();
-  if (changed) {
-    vscode.window.showInformationMessage('Background Video was added to the editor. Reload to start it.', 'Reload').then((choice) => {
-      if (choice) vscode.commands.executeCommand('workbench.action.reloadWindow');
-    });
-  }
+  if (!context.globalState.get(REMOVED_KEY)) installAndOfferReload();
 }
 
-module.exports = { activate, deactivate() {} };
+module.exports = { activate, deactivate() {}, installPlayer, uninstallPlayer, playRequest, parseTime, createPaneProvider };

@@ -2,7 +2,7 @@
   "name": "background-video",
   "displayName": "Background Video",
   "description": "Plays a video (including MKV) behind the editor in code-server and VS Code Web.",
-  "version": "0.2.0",
+  "version": "0.6.0",
   "publisher": "nyc-design",
   "license": "MIT",
   "repository": {
@@ -10,7 +10,7 @@
     "url": "https://github.com/nyc-design/VSX-Background-Video.git"
   },
   "engines": {
-    "vscode": "^1.85.0"
+    "vscode": "^1.90.0"
   },
   "categories": [
     "Other"
@@ -44,23 +44,50 @@
           "type": "webview",
           "id": "backgroundVideo.pane",
           "name": "Player"
+        },
+        {
+          "id": "backgroundVideo.library",
+          "name": "Library"
         }
       ]
     },
-    "keybindings": [
+    "viewsWelcome": [
       {
-        "command": "backgroundVideo.togglePlay",
-        "key": "ctrl+alt+p"
-      },
-      {
-        "command": "backgroundVideo.skipForward",
-        "key": "ctrl+alt+."
-      },
-      {
-        "command": "backgroundVideo.skipBack",
-        "key": "ctrl+alt+,"
+        "view": "backgroundVideo.library",
+        "contents": "Browse a WebDAV server and play a video from it.\n[Add WebDAV Source](command:backgroundVideo.addSource)"
       }
     ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "backgroundVideo.addSource",
+          "when": "view == backgroundVideo.library",
+          "group": "navigation"
+        },
+        {
+          "command": "backgroundVideo.refreshLibrary",
+          "when": "view == backgroundVideo.library",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "backgroundVideo.removeSource",
+          "when": "view == backgroundVideo.library && viewItem == source",
+          "group": "inline"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "backgroundVideo.playUrl",
+          "when": "false"
+        },
+        {
+          "command": "backgroundVideo.removeSource",
+          "when": "false"
+        }
+      ]
+    },
     "commands": [
       {
         "command": "backgroundVideo.open",
@@ -98,6 +125,29 @@
         "category": "Background Video"
       },
       {
+        "command": "backgroundVideo.playUrl",
+        "title": "Play",
+        "category": "Background Video"
+      },
+      {
+        "command": "backgroundVideo.addSource",
+        "title": "Add WebDAV Source",
+        "category": "Background Video",
+        "icon": "$(add)"
+      },
+      {
+        "command": "backgroundVideo.refreshLibrary",
+        "title": "Refresh Library",
+        "category": "Background Video",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "backgroundVideo.removeSource",
+        "title": "Remove Source",
+        "category": "Background Video",
+        "icon": "$(close)"
+      },
+      {
         "command": "backgroundVideo.uninstall",
         "title": "Remove Player from Editor",
         "category": "Background Video"
@@ -109,7 +159,29 @@
         "backgroundVideo.url": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Video URL. MKV and MP4 with H.264 or HEVC video work. For Basic auth use `https://user:password@host/path`. The source must allow cross-origin reads (CORS), or Safari's \"Disable cross-origin restrictions\" developer setting must be on."
+          "markdownDescription": "Prefills the Player pane's URL field. Each window chooses what it plays from the Player pane or the Library.",
+          "markdownDeprecationMessage": "Each window now plays its own video, chosen in the Player pane or the Library. This setting only prefills the URL field."
+        },
+        "backgroundVideo.shortcuts": {
+          "type": "object",
+          "default": {
+            "togglePlay": "Ctrl+Alt+P",
+            "skipForward": "Ctrl+Alt+.",
+            "skipBack": "Ctrl+Alt+,"
+          },
+          "properties": {
+            "togglePlay": {
+              "type": "string"
+            },
+            "skipForward": {
+              "type": "string"
+            },
+            "skipBack": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "markdownDescription": "Keyboard shortcuts for the player, handled in each window's page so they only reach that window's video. Keys are physical keys (on a Mac, `Alt` is Option), for example `Ctrl+Alt+P` or `Ctrl+Shift+Right`. Leave one empty to turn it off."
         },
         "backgroundVideo.area": {
           "type": "string",
@@ -141,6 +213,42 @@
           "default": "cover",
           "description": "cover fills the area and crops; contain shows the whole frame."
         },
+        "backgroundVideo.subtitleLayer": {
+          "type": "string",
+          "enum": [
+            "video",
+            "top"
+          ],
+          "enumDescriptions": [
+            "Painted with the video, at its opacity and behind the code when See-through UI is on.",
+            "Solid, above the code."
+          ],
+          "default": "video",
+          "description": "Where subtitles are drawn."
+        },
+        "backgroundVideo.webdavSources": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "username": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "url"
+            ]
+          },
+          "markdownDescription": "WebDAV servers shown in the Library view. Add them with **Background Video: Add WebDAV Source**; passwords are kept in the editor's secret storage, not here."
+        },
         "backgroundVideo.volume": {
           "type": "number",
           "default": 1,
@@ -152,14 +260,21 @@
     }
   },
   "scripts": {
-    "vscode:prepublish": "node build.mjs"
+    "build": "node build.mjs",
+    "vscode:prepublish": "npm run build",
+    "test": "node --test --experimental-test-module-mocks 'test/**/*.test.mjs'"
   },
   "devDependencies": {
     "@mediabunny/ac3": "^1.66.5",
     "@mediabunny/dts": "^1.66.5",
     "@mediabunny/truehd": "^1.66.5",
+    "@vscode-elements/elements": "^2.5.1",
+    "@vscode/codicons": "^0.0.45",
+    "@wasm-audio-decoders/flac": "^0.2.12",
     "esbuild": "^0.25.0",
-    "mediabunny": "^1.66.5"
+    "mediabunny": "^1.66.5",
+    "opus-decoder": "^0.7.12",
+    "webdav": "^5.12.0"
   },
   "homepage": "https://github.com/nyc-design/VSX-Background-Video",
   "bugs": {

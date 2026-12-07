@@ -1,6 +1,10 @@
 src/**
+test/**
 node_modules/**
 build.mjs
 package-lock.json
 .gitignore
 .github/**
+.gitnexus/**
+.vscode/**
+*.vsix
