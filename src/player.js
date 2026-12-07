@@ -647,6 +647,7 @@ function sendStatus() {
     error,
     paused: session.paused,
     playing: Boolean(player?.playing),
+    buffering: Boolean(player?.buffering),
     audioUnlocked: audioContext.state === 'running',
     time: player ? player.time() : 0,
     duration: player ? player.duration : 0,
@@ -720,11 +721,14 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) play
 // - the frame producer keeps a few decoded frames queued (VideoSampleSink);
 // - render (requestAnimationFrame) draws the frame due at the next screen refresh, then closes it.
 // Audio is decoded about a second ahead and scheduled on the AudioContext, whose clock leads.
+// The clock only runs while decoded audio covers it (see followAudio).
 // The byte cap bounds memory: UrlSource's cache (CACHE_BYTES) must hold the read-ahead plus what's
 // being decoded, e.g. 30 s of a 24 Mbit/s 4K file is about 90 MB.
 const READ_AHEAD_SECONDS = 30;
 const READ_AHEAD_BYTES = 96 * 2 ** 20;
 const CACHE_BYTES = 128 * 2 ** 20;
+// Starting, or running dry, waits until this much sound is decoded.
+const AUDIO_START_SECONDS = 0.5;
 // 4K frames hold scarce hardware decoder surfaces, so fewer are queued.
 const queueSizeFor = (track) => (track.displayWidth * track.displayHeight > 2.5e6 ? 3 : 6);
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -758,7 +762,8 @@ async function createPlayer(input, videoTrack, audioTracks, nativeType, signal, 
   let audioSink = audioTracks.length ? new AudioBufferSink(audioTracks[0]) : null;
 
   // generation changes on every seek; loops from an older generation stop and close what they hold.
-  const playback = { playing: false, ended: false, startTime: 0, timeAtStart: 0, generation: 0, disposed: false };
+  // playing is what the viewer asked for; clockRunning is whether media time advances.
+  const playback = { playing: false, clockRunning: false, ended: false, startTime: 0, timeAtStart: 0, generation: 0, disposed: false };
   let frames = [];
   let wakeProducer = null;
   let producerDone = false;
@@ -769,10 +774,11 @@ async function createPlayer(input, videoTrack, audioTracks, nativeType, signal, 
   // nodes but keeps the buffers and the iterator, so resuming is instant.
   let audioIterator = null;
   let audioQueue = [];
+  let audioEnded = false;
 
-  const time = () => (playback.playing ? audioContext.currentTime - playback.startTime + playback.timeAtStart : playback.timeAtStart);
+  const time = () => (playback.clockRunning ? audioContext.currentTime - playback.startTime + playback.timeAtStart : playback.timeAtStart);
   // The media time on screen at a performance.now() moment, following the audio being heard.
-  const mediaTimeAt = (performanceNow) => (playback.playing ? contextTimeAt(performanceNow) - playback.startTime + playback.timeAtStart : playback.timeAtStart);
+  const mediaTimeAt = (performanceNow) => (playback.clockRunning ? contextTimeAt(performanceNow) - playback.startTime + playback.timeAtStart : playback.timeAtStart);
   if (nativeType) replaceVideoElement();
   const native = nativeType && await createNativeVideo({
     media,
@@ -780,7 +786,7 @@ async function createPlayer(input, videoTrack, audioTracks, nativeType, signal, 
     videoTrack,
     mimeType: nativeType,
     duration,
-    clock: { get playing() { return playback.playing; }, heardTime: () => mediaTimeAt(performance.now()) },
+    clock: { get playing() { return playback.clockRunning; }, heardTime: () => mediaTimeAt(performance.now()) },
     signal,
     onError: fail,
   });
@@ -869,17 +875,23 @@ async function createPlayer(input, videoTrack, audioTracks, nativeType, signal, 
         if (iterator !== audioIterator || playback.disposed) return;
         const entry = { buffer, timestamp, node: null };
         audioQueue.push(entry);
-        if (playback.playing) scheduleBuffer(entry);
+        if (playback.clockRunning) scheduleBuffer(entry);
+        else followAudio();
         // Stay about a second ahead of the clock, and hold while paused.
         while (iterator === audioIterator && (!playback.playing || timestamp - time() >= 1)) {
           await sleep(50);
         }
         dropPlayedAudio();
       }
+      if (iterator === audioIterator) {
+        audioEnded = true;
+        followAudio();
+      }
     } catch (error) {
       if (playback.disposed || iterator !== audioIterator) return;
       // A failed read (e.g. a dropped connection) would otherwise leave the film silent until the next seek.
       console.error('background-video: audio, restarting', error);
+      showLabel(`Background video: audio failed (${error?.message ?? error}), retrying`, 5000);
       await sleep(1000);
       if (iterator !== audioIterator || playback.disposed) return;
       resetAudio();
@@ -903,16 +915,45 @@ async function createPlayer(input, videoTrack, audioTracks, nativeType, signal, 
     audioIterator = null;
     silenceAudio();
     audioQueue = [];
+    audioEnded = false;
   }
+
+  // Audio is the clock, so the clock waits for decoded sound instead of running on without it.
+  // Otherwise a slow read (e.g. a Blu-ray remux over a link barely faster than its bitrate)
+  // leaves every audio buffer arriving after its time: it is dropped, and the film plays silent.
+  const audioAhead = () => {
+    const last = audioQueue.at(-1);
+    return last ? last.timestamp + last.buffer.duration - time() : 0;
+  };
+  function startClock() {
+    playback.startTime = audioContext.currentTime;
+    playback.clockRunning = true;
+    for (const entry of audioQueue) scheduleBuffer(entry);
+    native?.play();
+  }
+  function stopClock() {
+    playback.timeAtStart = time();
+    playback.clockRunning = false;
+    silenceAudio();
+    native?.pause();
+  }
+  function followAudio() {
+    if (!playback.playing || playback.disposed) return;
+    const needsAudio = Boolean(audioSink) && !audioEnded;
+    if (!playback.clockRunning && (!needsAudio || audioAhead() >= AUDIO_START_SECONDS)) startClock();
+    else if (playback.clockRunning && needsAudio && audioAhead() <= 0) stopClock();
+  }
+  // runAudio can sit in a slow read, so running dry is also checked on a timer.
+  const followTimer = setInterval(followAudio, 100);
 
   // Draws the latest frame due by the next screen refresh. Frames passed over are counted as dropped;
   // an empty queue while playing counts as starved (the decoder or the network is behind).
   function render(now) {
     if (playback.disposed) return;
-    if (lastRender && playback.playing) stats.maxFrameGap = Math.max(stats.maxFrameGap, now - lastRender);
+    if (lastRender && playback.clockRunning) stats.maxFrameGap = Math.max(stats.maxFrameGap, now - lastRender);
     lastRender = now;
-    const target = mediaTimeAt(now) + (playback.playing ? frameInterval : 0);
-    if (playback.playing && target >= duration && producerDone && !frames.length) {
+    const target = mediaTimeAt(now) + (playback.clockRunning ? frameInterval : 0);
+    if (playback.clockRunning && target >= duration && producerDone && !frames.length) {
       api.pause();
       playback.ended = true;
       showLabel('Finished');
@@ -922,7 +963,7 @@ async function createPlayer(input, videoTrack, audioTracks, nativeType, signal, 
     while (frames.length && frames[0].timestamp <= target + frameInterval / 4) {
       if (chosen) {
         chosen.close();
-        if (playback.playing) stats.dropped += 1;
+        if (playback.clockRunning) stats.dropped += 1;
       }
       chosen = frames.shift();
     }
@@ -937,7 +978,7 @@ async function createPlayer(input, videoTrack, audioTracks, nativeType, signal, 
         stats.longestStarve = Math.max(stats.longestStarve, now - starvedSince);
         starvedSince = 0;
       }
-    } else if (playback.playing && !frames.length && !producerDone && !starvedSince) {
+    } else if (playback.clockRunning && !frames.length && !producerDone && !starvedSince) {
       starvedSince = now;
       stats.starved += 1;
     }
@@ -948,6 +989,7 @@ async function createPlayer(input, videoTrack, audioTracks, nativeType, signal, 
     duration,
     time,
     get playing() { return playback.playing; },
+    get buffering() { return playback.playing && !playback.clockRunning; },
     get ended() { return playback.ended; },
     usesCanvas: !native,
     get statsLine() {
@@ -960,23 +1002,17 @@ async function createPlayer(input, videoTrack, audioTracks, nativeType, signal, 
         + `\naudio ${audioTracks[audioIndex]?.codec ?? 'none'} · ${audioQueue.length} buffers queued · output latency ${Math.round((audioContext.outputLatency ?? audioContext.baseLatency ?? 0) * 1000)} ms`;
     },
     play() {
-      playback.startTime = audioContext.currentTime;
       playback.playing = true;
-      native?.play();
-      if (!audioSink) return;
-      if (audioIterator) {
-        dropPlayedAudio();
-        for (const entry of audioQueue) scheduleBuffer(entry);
-      } else {
+      if (audioSink && !audioIterator) {
         audioIterator = contiguousBuffers(audioSink.buffers(playback.timeAtStart));
         runAudio(audioIterator);
       }
+      dropPlayedAudio();
+      followAudio();
     },
     pause() {
-      playback.timeAtStart = time();
+      if (playback.clockRunning) stopClock();
       playback.playing = false;
-      silenceAudio();
-      native?.pause();
     },
     async seekTo(seconds) {
       if (playback.playing) api.pause();
@@ -990,7 +1026,7 @@ async function createPlayer(input, videoTrack, audioTracks, nativeType, signal, 
     // Redraws from the current time, e.g. after the tab was hidden (requestAnimationFrame stops) or the canvas was resized.
     resyncVideo() {
       if (native) return;
-      if (playback.playing) {
+      if (playback.clockRunning) {
         playback.timeAtStart = time();
         playback.startTime = audioContext.currentTime;
       }
@@ -1021,12 +1057,13 @@ async function createPlayer(input, videoTrack, audioTracks, nativeType, signal, 
       wakeProducer?.();
       native?.dispose();
       clearInterval(endTimer);
+      clearInterval(followTimer);
     },
   };
 
   // The canvas path notices the end in render; the native path checks twice a second.
   const endTimer = native && setInterval(() => {
-    if (playback.playing && time() >= duration - 0.05) {
+    if (playback.clockRunning && time() >= duration - 0.05) {
       api.pause();
       playback.ended = true;
       showLabel('Finished');

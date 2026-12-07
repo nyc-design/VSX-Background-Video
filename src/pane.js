@@ -261,6 +261,7 @@ function renderStatus(next) {
   let message = '';
   if (status.error) message = status.error;
   else if (status.loading) message = 'Opening…';
+  else if (status.buffering && status.audioUnlocked) message = 'Buffering…';
   else if (status.url && !status.audioUnlocked) message = 'Click or type in the editor once to start the sound.';
   setIfChanged(element('status'), 'textContent', message);
   setIfChanged(element('status'), 'className', status.error ? 'status error' : 'status');
