@@ -22,6 +22,13 @@ let seeking = false;
 let shortcuts = {};
 let shownUrl = null;
 let reported = '';
+let lastSettings = null;
+let displaySent = false;
+
+// Writes a property only when it changes. The page sends status twice a second while playing.
+const setIfChanged = (target, key, value) => {
+  if (target[key] !== value) target[key] = value;
+};
 
 const toPage = (action, value) => window.top.postMessage({ source: PANE, action, value }, '*');
 const toExtension = (message) => vscode.postMessage(message);
@@ -43,7 +50,8 @@ const fileName = (url) => {
 // The track left of the thumb is drawn in the progress bar color through --fill.
 function paintSlider(input) {
   const fraction = (Number(input.value) - Number(input.min)) / (Number(input.max) - Number(input.min));
-  input.style.setProperty('--fill', `${(fraction * 100).toFixed(1)}%`);
+  const fill = `${(fraction * 100).toFixed(1)}%`;
+  if (input.style.getPropertyValue('--fill') !== fill) input.style.setProperty('--fill', fill);
 }
 
 // Sliders preview live in the page while dragging and are saved when released.
@@ -66,6 +74,8 @@ bindSlider('volume');
 bindSlider('opacity');
 bindSelect('fit');
 bindSelect('area');
+bindSelect('subtitleLayer');
+element('stats').addEventListener('change', (event) => toPage('stats', event.target.checked));
 element('see-through').addEventListener('change', (event) => {
   toPage('seeThrough', event.target.checked);
   toExtension({ type: 'setting', key: 'seeThrough', value: event.target.checked });
@@ -114,23 +124,54 @@ function renderShortcuts() {
   }
 }
 
+// The page can't read VS Code settings, so the pane passes on the display ones.
+const displayOf = (settings) => ({
+  opacity: settings.opacity,
+  fit: settings.fit,
+  area: settings.area,
+  volume: settings.volume,
+  subtitleLayer: settings.subtitleLayer,
+  layer: settings.seeThrough ? 'behind' : 'over',
+  shortcuts: settings.shortcuts || {},
+});
+
+// Shows display values in the controls, leaving alone the one being changed.
+function renderDisplay(display) {
+  for (const key of ['volume', 'opacity']) {
+    if (document.activeElement !== element(key)) setIfChanged(element(key), 'value', String(display[key]));
+    setIfChanged(element(`${key}-value`), 'textContent', `${Math.round(Number(element(key).value) * 100)}%`);
+    paintSlider(element(key));
+  }
+  for (const key of ['fit', 'area', 'subtitleLayer']) setIfChanged(element(key), 'value', display[key]);
+  setIfChanged(element('see-through'), 'checked', display.layer === 'behind');
+}
+
+// The first settings go to the page in full. Later ones only pass on what changed: VS Code
+// doesn't tell this window about another window's change, so its other values may be stale.
 function renderSettings(settings) {
+  const display = displayOf(settings);
+  if (!lastSettings) toPage('display', display);
+  else {
+    const previous = displayOf(lastSettings);
+    const changed = Object.fromEntries(Object.entries(display).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(previous[key])));
+    if (Object.keys(changed).length) toPage('display', changed);
+  }
+  lastSettings = settings;
   // The deprecated backgroundVideo.url setting only prefills the field.
   if (document.activeElement !== element('url') && !element('url').value) element('url').value = settings.url || '';
   shortcuts = settings.shortcuts || {};
   renderShortcuts();
-  for (const key of ['volume', 'opacity']) {
-    if (document.activeElement !== element(key)) element(key).value = settings[key];
-    element(`${key}-value`).textContent = `${Math.round(Number(element(key).value) * 100)}%`;
-    paintSlider(element(key));
-  }
-  element('fit').value = settings.fit;
-  element('area').value = settings.area;
-  element('see-through').checked = settings.seeThrough;
+  if (!status) renderDisplay(display);
 }
 
 function renderStatus(next) {
+  // The page may load after the pane's first settings, so it gets them once more on its first status.
+  if (!displaySent && lastSettings) {
+    displaySent = true;
+    toPage('display', displayOf(lastSettings));
+  }
   status = next;
+  if (status.display) renderDisplay(status.display);
   lastStatusAt = Date.now();
   const hasVideo = Boolean(status.duration);
   if (status.url !== shownUrl && document.activeElement !== element('url')) {
@@ -145,37 +186,37 @@ function renderStatus(next) {
   }
   const play = element('play');
   const playLabel = withShortcut(status.paused ? 'Play' : 'Pause', 'togglePlay');
-  if (play.icon !== (status.paused ? 'play' : 'debug-pause')) play.icon = status.paused ? 'play' : 'debug-pause';
-  play.label = playLabel;
-  play.title = playLabel;
-  element('title').textContent = status.url ? fileName(status.url) : 'No video open';
-  element('title').title = status.url ? fileName(status.url) : '';
-  element('seek').disabled = !hasVideo;
+  setIfChanged(play, 'icon', status.paused ? 'play' : 'debug-pause');
+  setIfChanged(play, 'label', playLabel);
+  setIfChanged(play, 'title', playLabel);
+  setIfChanged(element('title'), 'textContent', status.url ? fileName(status.url) : 'No video open');
+  setIfChanged(element('title'), 'title', status.url ? fileName(status.url) : '');
+  setIfChanged(element('seek'), 'disabled', !hasVideo);
   if (!seeking) {
-    element('seek').value = hasVideo ? status.time / status.duration : 0;
+    setIfChanged(element('seek'), 'value', String(hasVideo ? status.time / status.duration : 0));
     paintSlider(element('seek'));
-    element('time').textContent = formatTime(status.time);
+    setIfChanged(element('time'), 'textContent', formatTime(status.time));
   }
-  element('duration').textContent = formatTime(status.duration);
+  setIfChanged(element('duration'), 'textContent', formatTime(status.duration));
 
   const select = element('audio-track');
   const labels = status.tracks || [];
   fillSelect(select, labels.map((label, index) => [index, label]));
-  select.value = String(status.audioIndex ?? 0);
-  select.disabled = labels.length < 2;
+  setIfChanged(select, 'value', String(status.audioIndex ?? 0));
+  setIfChanged(select, 'disabled', labels.length < 2);
 
   const subtitleSelect = element('subtitle-track');
   const subtitleLabels = status.subtitles || [];
   fillSelect(subtitleSelect, [[-1, subtitleLabels.length ? 'Off' : 'None found'], ...subtitleLabels.map((label, index) => [index, label])]);
-  subtitleSelect.value = String(status.subtitleIndex ?? -1);
-  subtitleSelect.disabled = !subtitleLabels.length;
+  setIfChanged(subtitleSelect, 'value', String(status.subtitleIndex ?? -1));
+  setIfChanged(subtitleSelect, 'disabled', !subtitleLabels.length);
 
   let message = '';
   if (status.error) message = status.error;
   else if (status.loading) message = 'Opening…';
   else if (status.url && !status.audioUnlocked) message = 'Click or type in the editor once to start the sound.';
-  element('status').textContent = message;
-  element('status').className = status.error ? 'status error' : 'status';
+  setIfChanged(element('status'), 'textContent', message);
+  setIfChanged(element('status'), 'className', status.error ? 'status error' : 'status');
 }
 
 window.addEventListener('message', (event) => {

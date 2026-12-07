@@ -4,13 +4,13 @@
 // does not apply, and Safari can play MKV.
 //
 // Each browser window plays on its own: what it plays lives in this page (and its
-// sessionStorage, so a reload resumes), and commands arrive only through this
-// window's side pane. state.json holds just the display preferences all windows share.
-import { ALL_FORMATS, AudioBufferSink, CanvasSink, Input, UrlSource } from 'mediabunny';
+// sessionStorage, so a reload resumes), and commands and display settings arrive only
+// through this window's side pane. Nothing polls while no video is open.
 import { openSubtitles } from './subtitles.js';
 
-const stateUrl = new URL('state.json', import.meta.url).href;
-const POLL_MS = 500;
+// mediabunny (about 440 KB) loads with the first video, not with every editor window.
+let media = null;
+const loadMedia = async () => (media ??= await import('mediabunny'));
 const SAVE_POSITION_MS = 5000;
 
 // Safari's WebCodecs has no decoder for these, so mediabunny's libavcodec
@@ -20,6 +20,7 @@ const extensionDecoders = {
   eac3: () => import('@mediabunny/ac3').then((module) => module.registerAc3Decoder()),
   dts: () => import('@mediabunny/dts').then((module) => module.registerDtsDecoder()),
   truehd: () => import('@mediabunny/truehd').then((module) => module.registerTrueHdDecoder()),
+  flac: () => import('./flac-decoder.js').then((module) => module.registerFlacDecoder()),
 };
 const registeredDecoders = new Set();
 
@@ -43,7 +44,8 @@ const positionKey = (url) => `background-video:position:${withoutCredentials(url
 
 const canvas = document.createElement('canvas');
 canvas.style.cssText = 'position:fixed;pointer-events:none;display:none;object-fit:cover;';
-const drawingContext = canvas.getContext('2d');
+// alpha: false lets the compositor treat the video as opaque, which is cheaper to blend.
+const drawingContext = canvas.getContext('2d', { alpha: false });
 const label = document.createElement('div');
 label.style.cssText = 'position:fixed;pointer-events:none;z-index:99999;display:none;padding:4px 8px;border-radius:4px;'
   + 'font:12px system-ui,sans-serif;color:#fff;background:rgba(0,0,0,.6);transition:opacity .4s;';
@@ -203,12 +205,19 @@ window.addEventListener('pointerdown', unlockAudio, true);
 window.addEventListener('keydown', unlockAudio, true);
 audioContext.addEventListener('statechange', () => { syncPlayback(); sendStatus(); });
 
-// How the page shows the video. state.json and the side pane both change it; state.json
-// fields only apply when they change, so a live change from the pane isn't undone
-// by the next poll before the extension has saved it.
-const view = { opacity: 0.25, fit: 'cover', area: 'fullscreen', layer: 'over', volume: 1 };
-let polledDisplay = {};
-let shortcuts = {};
+// How the page shows the video: the shared backgroundVideo.* settings, which the pane passes on.
+// The last ones seen are kept in localStorage, so a reload looks right before the pane has loaded.
+const DISPLAY_KEY = 'background-video:display';
+const DISPLAY_FIELDS = ['opacity', 'fit', 'area', 'layer', 'volume', 'subtitleLayer'];
+const view = { opacity: 0.4, fit: 'cover', area: 'fullscreen', layer: 'behind', volume: 1, subtitleLayer: 'video' };
+let shortcuts = { togglePlay: 'Ctrl+Alt+P', skipForward: 'Ctrl+Alt+.', skipBack: 'Ctrl+Alt+,' };
+try {
+  const cached = JSON.parse(localStorage.getItem(DISPLAY_KEY) ?? '{}');
+  for (const key of DISPLAY_FIELDS) if (cached[key] !== undefined) view[key] = cached[key];
+  if (cached.shortcuts) shortcuts = cached.shortcuts;
+} catch {
+  // Keep the defaults.
+}
 // What this window plays. authorization is a Basic header for Library files, so it is
 // kept in sessionStorage (this tab only, gone when the tab closes), never localStorage.
 const SESSION_KEY = 'background-video:session';
@@ -247,21 +256,38 @@ function applyView() {
   if (seeThroughStyle.textContent !== css) seeThroughStyle.textContent = css;
   applyWebviewSeeThrough(behind);
   if (behind) updateMinimapKey();
+  // "video" paints subtitles in the video's layer at its opacity; "top" keeps them solid above the code.
+  const withVideo = view.subtitleLayer === 'video';
+  subtitleBox.style.zIndex = withVideo ? canvas.style.zIndex : '99999';
+  subtitleBox.style.opacity = withVideo ? String(view.opacity) : '1';
   gainNode.gain.value = view.volume;
   layout();
 }
 
 function showSubtitles() {
   const text = player && subtitleTrack ? subtitleTrack.text(player.time()) : '';
-  if (subtitleBox.textContent !== text) subtitleBox.textContent = text;
+  if (subtitleBox.textContent === text) return;
+  subtitleBox.textContent = text;
   subtitleBox.style.display = text ? 'block' : 'none';
 }
-setInterval(showSubtitles, 100);
+setInterval(() => { if (subtitleTrack || subtitleBox.textContent) showSubtitles(); }, 100);
+
+// The editor part or the whole window, in CSS pixels.
+function areaRect() {
+  const area = view.area === 'editor' ? document.querySelector('.monaco-workbench .part.editor') : null;
+  return area ? area.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
+}
 
 // Positions the canvas over the editor part or the whole window, and the label in that area's corner.
+// Styles are only written when the area moved, so an unchanged layout costs no restyle.
+let laidOut = '';
 function layout() {
-  const area = view.area === 'editor' ? document.querySelector('.monaco-workbench .part.editor') : null;
-  const rect = area ? area.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
+  const rect = areaRect();
+  const key = `${rect.left},${rect.top},${rect.width},${rect.height}`;
+  if (key === laidOut) return;
+  laidOut = key;
+  // Resizing the canvas clears it, so the current frame is decoded again.
+  if (player && sizeCanvas(player)) player.resyncVideo();
   Object.assign(canvas.style, { left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px` });
   Object.assign(label.style, { right: `${window.innerWidth - rect.left - rect.width + 12}px`, bottom: `${window.innerHeight - rect.top - rect.height + 12}px` });
   Object.assign(subtitleBox.style, {
@@ -271,15 +297,26 @@ function layout() {
     fontSize: `${Math.min(44, Math.max(16, rect.height * 0.042))}px`,
   });
 }
+// The editor part changes size without a window resize (side bar, panel), so it is observed too.
+const resizeObserver = new ResizeObserver(() => layout());
+resizeObserver.observe(document.documentElement);
+let observedEditor = null;
+// Webviews and the minimap come and go as panes and editors open, so they are checked every
+// 2 s while a video is behind the UI. Reading the minimap's pixel makes Safari wait for the GPU,
+// so that happens only every 10 s.
+let seeThroughTicks = 0;
 setInterval(() => {
-  layout();
-  // Webviews and the minimap come and go as panes and editors open, so keep them in step.
-  if (view.layer === 'behind' && player) {
-    applyWebviewSeeThrough(true);
-    updateMinimapKey();
+  const editor = document.querySelector('.monaco-workbench .part.editor');
+  if (editor && editor !== observedEditor) {
+    if (observedEditor) resizeObserver.unobserve(observedEditor);
+    resizeObserver.observe(editor);
+    observedEditor = editor;
   }
-}, 500);
-window.addEventListener('resize', layout);
+  if (view.layer !== 'behind' || !player) return;
+  applyWebviewSeeThrough(true);
+  seeThroughTicks += 1;
+  if (seeThroughTicks % 5 === 0) updateMinimapKey();
+}, 2000);
 
 async function ensureDecoder(track) {
   const loader = extensionDecoders[track.codec];
@@ -313,8 +350,9 @@ async function open(url, authorization) {
   try {
     const request = splitCredentials(url, authorization);
     loadSubtitles(url, request);
-    const headers = request.authorization ? { requestInit: { headers: { Authorization: request.authorization } } } : undefined;
-    const input = new Input({ formats: ALL_FORMATS, source: new UrlSource(request.href, headers) });
+    const { ALL_FORMATS, Input, UrlSource } = await loadMedia();
+    const headers = request.authorization ? { headers: { Authorization: request.authorization } } : {};
+    const input = new Input({ formats: ALL_FORMATS, source: new UrlSource(request.href, { requestInit: headers, maxCacheSize: CACHE_BYTES, parallelism: 3 }) });
     const videoTrack = await input.getPrimaryVideoTrack();
     if (!videoTrack) throw new Error('the file has no video track');
     if (!(await videoTrack.canDecode())) throw new Error(`this browser can't decode ${videoTrack.codec ?? videoTrack.internalCodecId} video`);
@@ -416,30 +454,36 @@ async function runCommand(type, value) {
   if (type === 'subtitleTrack') await selectSubtitle(Number(value));
 }
 
-function applyState(next) {
-  const display = next.display ?? {};
-  const previous = polledDisplay;
-  polledDisplay = display;
+// The saved settings, sent by the pane when it loads and whenever they change, and the
+// pane's own controls. A change is saved to localStorage, and the storage event passes it
+// to the other windows' pages: VS Code doesn't tell an open window about another window's
+// settings change.
+const currentDisplay = () => ({ ...Object.fromEntries(DISPLAY_FIELDS.map((key) => [key, view[key]])), shortcuts });
+function applyDisplay(display, save = true) {
   let changed = false;
-  for (const key of ['opacity', 'fit', 'area', 'layer', 'volume']) {
-    if (display[key] !== undefined && display[key] !== previous[key] && display[key] !== view[key]) {
+  for (const key of DISPLAY_FIELDS) {
+    if (display[key] !== undefined && display[key] !== view[key]) {
       view[key] = display[key];
       changed = true;
     }
   }
-  shortcuts = next.shortcuts ?? {};
-  if (changed) applyView();
-}
-
-async function poll() {
-  try {
-    const response = await fetch(`${stateUrl}?t=${Date.now()}`, { cache: 'no-store' });
-    if (response.ok) applyState(await response.json());
-  } catch (caught) {
-    console.error('background-video: state poll failed', caught);
+  if (display.shortcuts && JSON.stringify(display.shortcuts) !== JSON.stringify(shortcuts)) {
+    shortcuts = display.shortcuts;
+    changed = true;
   }
-  setTimeout(poll, POLL_MS);
+  if (!changed) return;
+  if (save) localStorage.setItem(DISPLAY_KEY, JSON.stringify(currentDisplay()));
+  applyView();
+  sendStatus();
 }
+window.addEventListener('storage', (event) => {
+  if (event.key !== DISPLAY_KEY || !event.newValue) return;
+  try {
+    applyDisplay(JSON.parse(event.newValue), false);
+  } catch {
+    // Ignore a malformed value.
+  }
+});
 
 // The side pane is a webview: a cross-origin frame inside this page. It sends
 // controls with postMessage, and this page answers each pane with its status.
@@ -460,26 +504,28 @@ function sendStatus() {
     audioIndex: player ? player.audioIndex : 0,
     subtitles: subtitles ? subtitles.tracks : [],
     subtitleIndex: session.subtitle,
+    display: currentDisplay(),
   };
   for (const [pane, lastSeen] of panes) {
     if (Date.now() - lastSeen > PANE_TIMEOUT_MS) panes.delete(pane);
     else pane.postMessage(status, '*');
   }
 }
-setInterval(sendStatus, 500);
+// Twice a second while playing, for the pane's clock; otherwise a heartbeat every 2 s.
+let statusTicks = 0;
+setInterval(() => {
+  statusTicks += 1;
+  if (player?.playing || statusTicks % 4 === 0) sendStatus();
+}, 500);
 window.addEventListener('message', async (event) => {
   const message = event.data;
   if (message?.source !== 'background-video-pane' || !event.source) return;
   panes.set(event.source, Date.now());
   const { action, value } = message;
-  if (['opacity', 'fit', 'area', 'volume'].includes(action)) {
-    view[action] = value;
-    applyView();
-  }
-  if (action === 'seeThrough') {
-    view.layer = value ? 'behind' : 'over';
-    applyView();
-  }
+  if (['opacity', 'fit', 'area', 'volume', 'subtitleLayer'].includes(action)) applyDisplay({ [action]: value });
+  if (action === 'seeThrough') applyDisplay({ layer: value ? 'behind' : 'over' });
+  if (action === 'stats') statsVisible = Boolean(value);
+  if (action === 'display' && value) applyDisplay(value);
   await runCommand(action, value);
   sendStatus();
 });
@@ -517,37 +563,120 @@ window.addEventListener('pagehide', savePosition);
 // requestAnimationFrame stops in a hidden tab while audio keeps going, so redraw from the current time on return.
 document.addEventListener('visibilitychange', () => { if (!document.hidden) player?.resyncVideo(); });
 
-// Video frames come from CanvasSink and are drawn when the audio clock reaches them,
-// following mediabunny's dev/player.html example.
+// Playback runs on three loops, so a slow network read or decode doesn't stall the picture:
+// - read-ahead walks the video packets up to READ_AHEAD_SECONDS ahead of the playhead, which keeps
+//   UrlSource's download running into its cache (each new range request costs a fresh round trip);
+// - the frame producer keeps a few decoded frames queued (VideoSampleSink);
+// - render (requestAnimationFrame) draws the frame due at the next screen refresh, then closes it.
+// Audio is decoded about a second ahead and scheduled on the AudioContext, whose clock leads.
+// The byte cap bounds memory: UrlSource's cache (CACHE_BYTES) must hold the read-ahead plus what's
+// being decoded, e.g. 30 s of a 24 Mbit/s 4K file is about 90 MB.
+const READ_AHEAD_SECONDS = 30;
+const READ_AHEAD_BYTES = 96 * 2 ** 20;
+const CACHE_BYTES = 128 * 2 ** 20;
+// 4K frames hold scarce hardware decoder surfaces, so fewer are queued.
+const queueSizeFor = (track) => (track.displayWidth * track.displayHeight > 2.5e6 ? 3 : 6);
+const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+// The AudioContext time being heard at a performance.now() moment. Safari's currentTime moves in
+// coarse steps, so the offset between the two clocks is smoothed, and reset when it jumps.
+let clockOffset = null;
+function contextTimeAt(performanceNow) {
+  const stamp = audioContext.getOutputTimestamp?.();
+  const raw = stamp?.performanceTime > 0
+    ? stamp.contextTime - stamp.performanceTime / 1000
+    : audioContext.currentTime - performance.now() / 1000;
+  clockOffset = clockOffset === null || Math.abs(raw - clockOffset) > 0.05 ? raw : clockOffset + 0.05 * (raw - clockOffset);
+  return clockOffset + performanceNow / 1000;
+}
+
+// Counters for the stats overlay, reset each second it's shown.
+const stats = { dropped: 0, starved: 0, longestStarve: 0, maxFrameGap: 0, drawTime: 0, draws: 0 };
+let statsVisible = false;
+
 async function createPlayer(input, videoTrack, audioTracks) {
+  const { AudioBufferSink, EncodedPacketSink, VideoSampleSink } = media;
   const duration = await input.computeDuration();
-  canvas.width = videoTrack.displayWidth;
-  canvas.height = videoTrack.displayHeight;
-  const videoSink = new CanvasSink(videoTrack, { poolSize: 2 });
+  const videoSink = new VideoSampleSink(videoTrack);
+  const packetSink = new EncodedPacketSink(videoTrack);
+  const queueSize = queueSizeFor(videoTrack);
+  const frameInterval = 1 / 60;
   let audioIndex = 0;
   let audioSink = audioTracks.length ? new AudioBufferSink(audioTracks[0]) : null;
 
-  const playback = { playing: false, ended: false, startTime: 0, timeAtStart: 0, seekId: 0, disposed: false };
-  let frameIterator = null;
-  let currentFrame = null;
-  let nextFrame = null;
+  // generation changes on every seek; loops from an older generation stop and close what they hold.
+  const playback = { playing: false, ended: false, startTime: 0, timeAtStart: 0, generation: 0, disposed: false };
+  let frames = [];
+  let wakeProducer = null;
+  let producerDone = false;
+  let readAhead = { seconds: 0, bytes: 0 };
+  let starvedSince = 0;
+  let lastRender = 0;
   // Decoded audio waiting to play, as { buffer, timestamp, node }. Pausing stops the
   // nodes but keeps the buffers and the iterator, so resuming is instant.
   let audioIterator = null;
   let audioQueue = [];
 
   const time = () => (playback.playing ? audioContext.currentTime - playback.startTime + playback.timeAtStart : playback.timeAtStart);
+  // The media time on screen at a performance.now() moment, following the audio being heard.
+  const mediaTimeAt = (performanceNow) => (playback.playing ? contextTimeAt(performanceNow) - playback.startTime + playback.timeAtStart : playback.timeAtStart);
 
-  async function seekFrames() {
-    const seekId = ++playback.seekId;
-    await frameIterator?.return();
-    frameIterator = videoSink.canvases(time());
-    const first = (await frameIterator.next()).value;
-    const second = (await frameIterator.next()).value;
-    if (seekId !== playback.seekId) return;
-    currentFrame = first;
-    nextFrame = second;
-    if (currentFrame) drawingContext.drawImage(currentFrame.canvas, 0, 0);
+  async function runProducer(generation, start) {
+    const iterator = videoSink.samples(start);
+    try {
+      for await (const sample of iterator) {
+        if (generation !== playback.generation || playback.disposed) {
+          sample.close();
+          return;
+        }
+        frames.push(sample);
+        while (frames.length >= queueSize && generation === playback.generation && !playback.disposed) {
+          await new Promise((resolve) => {
+            wakeProducer = resolve;
+            setTimeout(resolve, 100);
+          });
+        }
+      }
+      if (generation === playback.generation) producerDone = true;
+    } catch (error) {
+      if (!playback.disposed) console.error('background-video: video', error);
+    } finally {
+      await iterator.return();
+    }
+  }
+
+  async function runReadAhead(generation, start) {
+    try {
+      let packet = (await packetSink.getKeyPacket(start)) ?? (await packetSink.getFirstPacket());
+      // Sizes of the packets between the playhead and the read position, as [timestamp, bytes].
+      const pending = [];
+      let pendingBytes = 0;
+      while (packet && generation === playback.generation && !playback.disposed) {
+        const now = time();
+        while (pending.length && pending[0][0] < now) pendingBytes -= pending.shift()[1];
+        readAhead = { seconds: Math.max(0, packet.timestamp - now), bytes: pendingBytes };
+        if (packet.timestamp - now > READ_AHEAD_SECONDS || pendingBytes > READ_AHEAD_BYTES) {
+          await sleep(250);
+          continue;
+        }
+        pending.push([packet.timestamp, packet.byteLength]);
+        pendingBytes += packet.byteLength;
+        packet = await packetSink.getNextPacket(packet);
+      }
+    } catch (error) {
+      if (!playback.disposed) console.error('background-video: read-ahead', error);
+    }
+  }
+
+  // Starts decoding and reading from timeAtStart, dropping everything queued for the old position.
+  function restartVideo() {
+    const generation = ++playback.generation;
+    for (const frame of frames) frame.close();
+    frames = [];
+    producerDone = false;
+    wakeProducer?.();
+    runProducer(generation, playback.timeAtStart);
+    runReadAhead(generation, playback.timeAtStart);
   }
 
   function scheduleBuffer(entry) {
@@ -575,7 +704,7 @@ async function createPlayer(input, videoTrack, audioTracks) {
         if (playback.playing) scheduleBuffer(entry);
         // Stay about a second ahead of the clock, and hold while paused.
         while (iterator === audioIterator && (!playback.playing || timestamp - time() >= 1)) {
-          await new Promise((resolve) => setTimeout(resolve, 50));
+          await sleep(50);
         }
         dropPlayedAudio();
       }
@@ -599,33 +728,41 @@ async function createPlayer(input, videoTrack, audioTracks) {
     audioQueue = [];
   }
 
-  async function renderFrame() {
-    const now = time();
-    if (now >= duration && playback.playing) {
+  // Draws the latest frame due by the next screen refresh. Frames passed over are counted as dropped;
+  // an empty queue while playing counts as starved (the decoder or the network is behind).
+  function render(now) {
+    if (playback.disposed) return;
+    if (lastRender && playback.playing) stats.maxFrameGap = Math.max(stats.maxFrameGap, now - lastRender);
+    lastRender = now;
+    const target = mediaTimeAt(now) + (playback.playing ? frameInterval : 0);
+    if (playback.playing && target >= duration && producerDone && !frames.length) {
       api.pause();
       playback.ended = true;
       showLabel('Finished');
-      return;
     }
-    let advanced = false;
-    while (currentFrame && nextFrame && nextFrame.timestamp <= now) {
-      const seekId = playback.seekId;
-      currentFrame = nextFrame;
-      advanced = true;
-      const following = (await frameIterator.next()).value;
-      if (seekId !== playback.seekId) break;
-      nextFrame = following;
+    let chosen = null;
+    // A quarter-frame of tolerance keeps a frame that is due right at the refresh from flickering a frame late.
+    while (frames.length && frames[0].timestamp <= target + frameInterval / 4) {
+      if (chosen) {
+        chosen.close();
+        if (playback.playing) stats.dropped += 1;
+      }
+      chosen = frames.shift();
     }
-    if (advanced) drawingContext.drawImage(currentFrame.canvas, 0, 0);
-  }
-
-  async function render() {
-    if (playback.disposed) return;
-    try {
-      await renderFrame();
-    } catch (error) {
-      // Disposing the input mid-decode rejects pending reads; that is expected.
-      if (!playback.disposed) console.error('background-video: video', error);
+    if (chosen) {
+      const started = performance.now();
+      chosen.draw(drawingContext, 0, 0, canvas.width, canvas.height);
+      stats.drawTime += performance.now() - started;
+      stats.draws += 1;
+      chosen.close();
+      wakeProducer?.();
+      if (starvedSince) {
+        stats.longestStarve = Math.max(stats.longestStarve, now - starvedSince);
+        starvedSince = 0;
+      }
+    } else if (playback.playing && !frames.length && !producerDone && !starvedSince) {
+      starvedSince = now;
+      stats.starved += 1;
     }
     requestAnimationFrame(render);
   }
@@ -635,6 +772,14 @@ async function createPlayer(input, videoTrack, audioTracks) {
     time,
     get playing() { return playback.playing; },
     get ended() { return playback.ended; },
+    get statsLine() {
+      const drawAverage = stats.draws ? stats.drawTime / stats.draws : 0;
+      return `${videoTrack.codec} ${videoTrack.displayWidth}×${videoTrack.displayHeight} · decoded ahead ${frames.length}/${queueSize}`
+        + ` · downloaded ahead ${readAhead.seconds.toFixed(1)} s (${(readAhead.bytes / 2 ** 20).toFixed(0)} MB)`
+        + `\ndropped ${stats.dropped} · starved ${stats.starved} (longest ${Math.round(stats.longestStarve)} ms)`
+        + ` · longest gap between frames ${Math.round(stats.maxFrameGap)} ms · draw ${drawAverage.toFixed(1)} ms`
+        + `\naudio ${audioTracks[audioIndex]?.codec ?? 'none'} · ${audioQueue.length} buffers queued · output latency ${Math.round((audioContext.outputLatency ?? audioContext.baseLatency ?? 0) * 1000)} ms`;
+    },
     play() {
       playback.startTime = audioContext.currentTime;
       playback.playing = true;
@@ -657,13 +802,20 @@ async function createPlayer(input, videoTrack, audioTracks) {
       resetAudio();
       playback.timeAtStart = Math.min(Math.max(0, seconds), duration);
       playback.ended = false;
-      await seekFrames();
+      restartVideo();
       savePosition();
       syncPlayback();
     },
-    async resyncVideo() {
-      await seekFrames();
+    // Redraws from the current time, e.g. after the tab was hidden (requestAnimationFrame stops) or the canvas was resized.
+    resyncVideo() {
+      if (playback.playing) {
+        playback.timeAtStart = time();
+        playback.startTime = audioContext.currentTime;
+      }
+      restartVideo();
     },
+    videoWidth: videoTrack.displayWidth,
+    videoHeight: videoTrack.displayHeight,
     get audioIndex() { return audioIndex; },
     audioTrackLabels: audioTracks.map((track, index) => `${index + 1}. ${track.codec} ${track.numberOfChannels}ch ${track.languageCode ?? ''}`.trim()),
     setAudioTrack(index) {
@@ -680,15 +832,50 @@ async function createPlayer(input, videoTrack, audioTracks) {
       playback.disposed = true;
       api.pause();
       resetAudio();
-      frameIterator?.return();
+      playback.generation += 1;
+      for (const frame of frames) frame.close();
+      frames = [];
+      wakeProducer?.();
       input.dispose?.();
     },
   };
 
-  await seekFrames();
+  sizeCanvas(api);
+  restartVideo();
   requestAnimationFrame(render);
   return api;
 }
+
+// The canvas is only as large as its area on screen in device pixels (never larger than the video),
+// keeping the aspect ratio. A 4K frame drawn into a 3024-pixel-wide MacBook window needs 40% fewer
+// pixels, which saves both memory and drawing time.
+function sizeCanvas(target) {
+  const rect = areaRect();
+  const coverScale = Math.max(rect.width / target.videoWidth, rect.height / target.videoHeight);
+  const containScale = Math.min(rect.width / target.videoWidth, rect.height / target.videoHeight);
+  const scale = Math.min(1, (view.fit === 'cover' ? coverScale : containScale) * window.devicePixelRatio) || 1;
+  const width = Math.round(target.videoWidth * scale);
+  const height = Math.round(target.videoHeight * scale);
+  if (canvas.width === width && canvas.height === height) return false;
+  canvas.width = width;
+  canvas.height = height;
+  return true;
+}
+
+// The stats overlay sits in the area's top-left corner, for diagnosing stutter.
+const statsBox = document.createElement('div');
+statsBox.style.cssText = 'position:fixed;pointer-events:none;z-index:99999;display:none;padding:6px 8px;border-radius:4px;white-space:pre;'
+  + 'font:11px ui-monospace,monospace;color:#fff;background:rgba(0,0,0,.7);';
+document.body.append(statsBox);
+
+setInterval(() => {
+  statsBox.style.display = statsVisible && player ? 'block' : 'none';
+  if (!statsVisible || !player) return;
+  const rect = canvas.getBoundingClientRect();
+  Object.assign(statsBox.style, { left: `${rect.left + 12}px`, top: `${rect.top + 40}px` });
+  statsBox.textContent = player.statsLine;
+  Object.assign(stats, { dropped: 0, starved: 0, longestStarve: 0, maxFrameGap: 0, drawTime: 0, draws: 0 });
+}, 1000);
 
 // A duplicated tab inherits this tab's sessionStorage, so it would play the same video.
 // Each tab claims a window id; a tab whose id another open tab already holds starts empty.
@@ -721,5 +908,5 @@ async function restoreSession() {
   if (session.url) await open(session.url, session.authorization);
 }
 
-poll();
+applyView();
 restoreSession();

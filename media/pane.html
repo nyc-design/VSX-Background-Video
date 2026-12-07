@@ -43,6 +43,8 @@
         <vscode-option value="fullscreen">Full window</vscode-option>
         <vscode-option value="editor">Editor only</vscode-option>
       </vscode-single-select>
+      <vscode-checkbox id="stats" label="Show playback stats"></vscode-checkbox>
+      <div class="help">Frames dropped, buffering and timing, in this window only. Useful when playback stutters.</div>
     </div>
   </details>
 
@@ -60,6 +62,11 @@
     <summary><span class="codicon codicon-chevron-right"></span>Subtitles</summary>
     <div class="group">
       <vscode-single-select id="subtitle-track" aria-label="Subtitles" disabled></vscode-single-select>
+      <vscode-label for="subtitleLayer">Show</vscode-label>
+      <vscode-single-select id="subtitleLayer">
+        <vscode-option value="video">With the video (same opacity)</vscode-option>
+        <vscode-option value="top">Above the code (solid)</vscode-option>
+      </vscode-single-select>
       <div class="help">Text subtitles inside MKV files, shown as plain text. Image subtitles (PGS) aren't supported yet.</div>
     </div>
   </details>

@@ -7,8 +7,8 @@ const BLOCK_START = '<!-- background-video-start -->';
 const BLOCK_END = '<!-- background-video-end -->';
 const BLOCK_PATTERN = /<!-- background-video-start -->[\s\S]*?<!-- background-video-end -->\n?/g;
 
-// The editor serves files under its app root to the page, so the player and its
-// state file live next to workbench.html. The page's CSP allows same-origin scripts.
+// The editor serves files under its app root to the page, so the player lives next to
+// workbench.html. The page's CSP allows same-origin scripts.
 const workbenchDir = () => path.join(vscode.env.appRoot, 'out', 'vs', 'code', 'browser', 'workbench');
 const playerDir = () => path.join(workbenchDir(), 'background-video');
 
@@ -25,8 +25,9 @@ function installPlayer(context) {
   const target = playerDir();
   const versionFile = path.join(target, '.version');
   if (!fs.existsSync(versionFile) || fs.readFileSync(versionFile, 'utf8') !== version) {
+    // Versions before 0.4.1 also wrote a state.json here; the pane now sends display settings.
     for (const name of fs.existsSync(target) ? fs.readdirSync(target) : []) {
-      if (name.endsWith('.js')) fs.rmSync(path.join(target, name));
+      if (name.endsWith('.js') || name === 'state.json') fs.rmSync(path.join(target, name));
     }
     fs.cpSync(path.join(context.extensionPath, 'dist', 'player'), target, { recursive: true });
     fs.writeFileSync(versionFile, version);
@@ -58,7 +59,7 @@ function parseTime(text) {
   return parts.reduce((total, part) => total * 60 + part, 0);
 }
 
-const PERSISTED_KEYS = ['opacity', 'volume', 'fit', 'area', 'seeThrough'];
+const PERSISTED_KEYS = ['opacity', 'volume', 'fit', 'area', 'seeThrough', 'subtitleLayer'];
 const PANE_WAIT_MS = 5000;
 
 // Shows failures instead of dropping them. For example, VS Code refuses every settings
@@ -132,27 +133,6 @@ function activate(context) {
   const settings = () => vscode.workspace.getConfiguration('backgroundVideo');
   const library = new Library(context);
 
-  // The page polls state.json for the display preferences every window shares. It holds
-  // no URL, so a player from an older version of this extension reads it as "nothing playing".
-  const writeState = () => {
-    const config = settings();
-    const state = {
-      display: {
-        area: config.get('area', 'fullscreen'),
-        layer: config.get('seeThrough', true) ? 'behind' : 'over',
-        opacity: config.get('opacity', 0.4),
-        fit: config.get('fit', 'cover'),
-        volume: config.get('volume', 1),
-      },
-      shortcuts: config.get('shortcuts', {}),
-    };
-    try {
-      writeAtomically(path.join(playerDir(), 'state.json'), JSON.stringify(state));
-    } catch (error) {
-      console.error('background-video: could not write state.json', error);
-    }
-  };
-
   const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   statusBar.command = 'backgroundVideo.togglePlay';
   context.subscriptions.push(statusBar);
@@ -207,9 +187,7 @@ function activate(context) {
 
   context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((event) => {
     if (event.affectsConfiguration('backgroundVideo.webdavSources')) library.refresh();
-    if (!event.affectsConfiguration('backgroundVideo')) return;
-    writeState();
-    pane.postSettings();
+    if (event.affectsConfiguration('backgroundVideo')) pane.postSettings();
   }));
 
   let changed = false;
@@ -219,7 +197,6 @@ function activate(context) {
     vscode.window.showErrorMessage(`Background Video could not install its player into ${workbenchDir()}: ${error.message}`);
     return;
   }
-  writeState();
   if (changed) {
     vscode.window.showInformationMessage('Background Video was added to the editor. Reload to start it.', 'Reload').then((choice) => {
       if (choice) vscode.commands.executeCommand('workbench.action.reloadWindow');

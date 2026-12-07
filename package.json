@@ -2,7 +2,7 @@
   "name": "background-video",
   "displayName": "Background Video",
   "description": "Plays a video (including MKV) behind the editor in code-server and VS Code Web.",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "publisher": "nyc-design",
   "license": "MIT",
   "repository": {
@@ -207,6 +207,19 @@
           "default": "cover",
           "description": "cover fills the area and crops; contain shows the whole frame."
         },
+        "backgroundVideo.subtitleLayer": {
+          "type": "string",
+          "enum": [
+            "video",
+            "top"
+          ],
+          "enumDescriptions": [
+            "Painted with the video, at its opacity and behind the code when See-through UI is on.",
+            "Solid, above the code."
+          ],
+          "default": "video",
+          "description": "Where subtitles are drawn."
+        },
         "backgroundVideo.webdavSources": {
           "type": "array",
           "default": [],
@@ -240,6 +253,7 @@
     "@mediabunny/truehd": "^1.66.5",
     "@vscode-elements/elements": "^2.5.1",
     "@vscode/codicons": "^0.0.45",
+    "@wasm-audio-decoders/flac": "^0.2.12",
     "esbuild": "^0.25.0",
     "mediabunny": "^1.66.5",
     "webdav": "^5.12.0"

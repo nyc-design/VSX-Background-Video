@@ -3,7 +3,7 @@
 Plays a video behind your code in code-server and VS Code Web, so you can watch a show while you work.
 
 MKV and MP4 files with H.264 or HEVC video work, including in Safari, which can't play MKV in a `<video>` element.
-Audio can be AAC, Opus, AC-3, E-AC-3, DTS or TrueHD. MPEG-2 and VC-1 video don't play, because browsers have no decoder for them.
+Audio can be AAC, Opus, FLAC, AC-3, E-AC-3, DTS or TrueHD. MPEG-2 and VC-1 video don't play, because browsers have no decoder for them.
 
 ## Use
 
@@ -13,7 +13,7 @@ The first time, the extension adds its player to the editor page and asks you to
 Click or type anywhere in the editor once to start the sound, because browsers only allow audio after a user gesture in the page.
 
 The Player pane uses VS Code's own controls ([vscode-elements](https://vscode-elements.github.io)) and codicons, so it follows your theme.
-It has play/pause, skip, a seek bar, and collapsible **Display** (opacity, See-through UI, fit, area), **Audio** (volume, track) and **Subtitles** sections.
+It has play/pause, skip, a seek bar, and collapsible **Display** (opacity, See-through UI, fit, area, playback stats), **Audio** (volume, track) and **Subtitles** sections.
 Display and volume changes apply immediately and are saved as `backgroundVideo.*` settings, which every window shares.
 
 Each browser window plays its own video. Opening, pausing or seeking in one window doesn't affect another, even on another device.
@@ -32,6 +32,7 @@ The status bar button also plays and pauses. Every action is in the Command Pale
 ## Subtitles
 
 The **Subtitles** list shows the MKV's text subtitle tracks (ASS/SSA, SRT and WebVTT). They are drawn as plain white text at the bottom of the video.
+**Show** puts them in the video's layer at the video's opacity (the default), or above the code at full opacity (`backgroundVideo.subtitleLayer`).
 ASS styling is dropped, and so are positioned signs and drawings. Image subtitles (PGS, VobSub) aren't supported yet.
 The player finds each line through the file's index (Cues) and fetches only the lines near the playhead. mkvmerge indexes every subtitle line; a file without such an index says so.
 
@@ -69,7 +70,11 @@ The editor's CSP only allows `https:` URLs from other origins.
 - The pane is a webview, a frame inside the editor page. It sends controls to the player with `postMessage`, and the player answers at once with its time, duration and tracks.
   Library clicks and Command Palette commands go from the extension to the pane and then to the page the same way. Each window has its own pane, so they reach only that window.
 - What a window plays (URL, pause state, subtitle track) lives in that page and its `sessionStorage`. A Library file's Basic auth header is kept there too, never in `localStorage` or on disk.
-- Display settings reach the page through `state.json` next to the player, which it checks twice a second. Every window on the same editor server shares it.
+- Display settings are ordinary VS Code user settings. The page can't read them, so the pane sends them to it when the window loads and when they change.
+  An open window doesn't hear about another window's settings change from VS Code, so each page also saves them to `localStorage`, and the browser passes the change to the other windows' pages.
+  code-server doesn't reload a `settings.json` edited outside the editor, so a hand edit applies after a reload.
+- Playback reads up to 30 seconds (at most 96 MB) ahead over three parallel range requests, and decodes a few frames ahead. Frames are drawn to a canvas no larger than the screen and freed right away. **Show playback stats** overlays how far ahead it has downloaded and decoded, dropped frames and the longest waits for a frame.
+- FLAC is decoded by [`@wasm-audio-decoders/flac`](https://github.com/eshaz/wasm-audio-decoders), because WebCodecs in Safari has no FLAC decoder.
 - **Background Video: Remove Player from Editor** removes the tag and the folder.
 
 ## Development
