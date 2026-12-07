@@ -1,12 +1,14 @@
 // Runs in the workbench page. Demuxes the video with mediabunny over HTTP range
-// requests, decodes it with WebCodecs and draws it to a canvas, with audio through
-// Web Audio. No <video> element is used, so the page's `media-src 'self'` CSP
-// does not apply, and Safari can play MKV.
+// requests. Where the browser's Media Source Extensions take the video codec (Safari:
+// H.264 and HEVC), the video is remuxed into a muted <video> (see native-video.js);
+// otherwise it is decoded with WebCodecs and drawn to a canvas. Audio always goes
+// through Web Audio, so every audio codec works the same way on both paths.
 //
 // Each browser window plays on its own: what it plays lives in this page (and its
 // sessionStorage, so a reload resumes), and commands and display settings arrive only
 // through this window's side pane. Nothing polls while no video is open.
 import { openSubtitles } from './subtitles.js';
+import { createNativeVideo, nativeMimeType } from './native-video.js';
 
 // mediabunny (about 440 KB) loads with the first video, not with every editor window.
 let media = null;
@@ -46,6 +48,11 @@ const canvas = document.createElement('canvas');
 canvas.style.cssText = 'position:fixed;pointer-events:none;display:none;object-fit:cover;';
 // alpha: false lets the compositor treat the video as opaque, which is cheaper to blend.
 const drawingContext = canvas.getContext('2d', { alpha: false });
+const videoElement = document.createElement('video');
+videoElement.style.cssText = canvas.style.cssText;
+// Exactly one of the two shows the picture, depending on the open file (player.usesCanvas).
+const surfaces = [canvas, videoElement];
+const activeSurface = () => (player && !player.usesCanvas ? videoElement : canvas);
 const label = document.createElement('div');
 label.style.cssText = 'position:fixed;pointer-events:none;z-index:99999;display:none;padding:4px 8px;border-radius:4px;'
   + 'font:12px system-ui,sans-serif;color:#fff;background:rgba(0,0,0,.6);transition:opacity .4s;';
@@ -53,7 +60,7 @@ const subtitleBox = document.createElement('div');
 subtitleBox.style.cssText = 'position:fixed;pointer-events:none;z-index:99999;display:none;text-align:center;white-space:pre-line;'
   + 'font-family:system-ui,sans-serif;font-weight:600;color:#fff;line-height:1.25;'
   + 'text-shadow:0 0 3px #000,0 0 3px #000,1px 1px 2px #000,-1px -1px 2px #000;';
-document.body.append(canvas, label, subtitleBox);
+document.body.append(canvas, videoElement, label, subtitleBox);
 
 // See-through UI: with the video behind the UI, the theme's background colors are
 // made transparent by overriding their CSS variables, and the few containers that
@@ -115,52 +122,58 @@ const FIXED_BACKGROUNDS = [
 ];
 // VS Code paints tabs and the current line from the theme service (inline styles and
 // theme rules, not variables), so they need their own !important rules.
-// The minimap draws its background into canvas pixels, so minimapKeyFilter keys it out.
+// The minimap and the overview ruler (the strip under the scroll bar) paint the editor background
+// into canvas pixels, so editorKeyFilter keys that color out.
 const seeThroughCss = `.monaco-workbench {--modern-ui-shell-background: transparent !important;${Object.entries(SEE_THROUGH_COLORS)
   .map(([key, value]) => `--vscode-${key.replace('.', '-')}: ${value} !important;`).join('')}}
 ${FIXED_BACKGROUNDS.join(',\n')} { background-color: transparent !important; }
 .monaco-workbench .part.editor .title .tab.active { background-color: #ffffff14 !important; }
 .monaco-workbench .monaco-editor .view-overlays .current-line,
 .monaco-workbench .monaco-editor .margin-view-overlays .current-line { background-color: #ffffff12 !important; }
-.monaco-workbench .minimap canvas:not(.minimap-decorations-layer) { filter: url(#background-video-minimap-key); }`;
+.monaco-workbench .minimap canvas:not(.minimap-decorations-layer),
+.monaco-workbench .monaco-editor .decorationsOverviewRuler { filter: url(#background-video-editor-key); }`;
 const seeThroughStyle = document.createElement('style');
 document.head.append(seeThroughStyle);
 
-// An SVG filter that turns pixels near the minimap's background luminance transparent and
-// keeps brighter text, e.g. on a dark theme alpha = 4 × (luminance − background luminance).
+// An SVG filter that turns pixels near the editor background's luminance transparent and
+// keeps the rest (code shapes, error marks) opaque.
 const SVG = 'http://www.w3.org/2000/svg';
-const minimapKeySvg = document.createElementNS(SVG, 'svg');
-minimapKeySvg.setAttribute('width', '0');
-minimapKeySvg.setAttribute('height', '0');
-minimapKeySvg.style.position = 'absolute';
-const minimapKeyFilter = document.createElementNS(SVG, 'filter');
-minimapKeyFilter.id = 'background-video-minimap-key';
-minimapKeyFilter.setAttribute('color-interpolation-filters', 'sRGB');
-const minimapKeyMatrix = document.createElementNS(SVG, 'feColorMatrix');
-minimapKeyMatrix.setAttribute('type', 'matrix');
-minimapKeyFilter.append(minimapKeyMatrix);
-minimapKeySvg.append(minimapKeyFilter);
-document.body.append(minimapKeySvg);
-let minimapBackground = '';
+const editorKeySvg = document.createElementNS(SVG, 'svg');
+editorKeySvg.setAttribute('width', '0');
+editorKeySvg.setAttribute('height', '0');
+editorKeySvg.style.position = 'absolute';
+const editorKeyFilter = document.createElementNS(SVG, 'filter');
+editorKeyFilter.id = 'background-video-editor-key';
+editorKeyFilter.setAttribute('color-interpolation-filters', 'sRGB');
+const editorKeyMatrix = document.createElementNS(SVG, 'feColorMatrix');
+editorKeyMatrix.setAttribute('type', 'matrix');
+editorKeyFilter.append(editorKeyMatrix);
+editorKeySvg.append(editorKeyFilter);
+document.body.append(editorKeySvg);
+let editorKeyColor = '';
 
-// Reads the minimap's background from its bottom-right pixel, which is empty in almost every file.
-function updateMinimapKey() {
-  const minimap = document.querySelector('.monaco-workbench .minimap canvas:not(.minimap-decorations-layer)');
-  if (!minimap?.width) return;
-  let pixel;
-  try {
-    pixel = minimap.getContext('2d')?.getImageData(minimap.width - 1, minimap.height - 1, 1, 1).data;
-  } catch {
-    return;
+// The theme's editor background, from the variables VS Code writes for the theme. The
+// see-through rules override those variables, so the computed style can't be used.
+function themeEditorBackground() {
+  for (const style of document.querySelectorAll('style')) {
+    if (style === seeThroughStyle) continue;
+    const found = /--vscode-editor-background:\s*([^;}]+)/.exec(style.textContent);
+    if (found) return found[1].trim();
   }
-  if (!pixel || pixel[3] === 0) return;
-  const key = pixel.slice(0, 3).join(',');
-  if (key === minimapBackground) return;
-  minimapBackground = key;
-  const luminance = (0.299 * pixel[0] + 0.587 * pixel[1] + 0.114 * pixel[2]) / 255;
-  const direction = luminance < 0.5 ? 1 : -1;
-  const gain = 4 * direction;
-  minimapKeyMatrix.setAttribute('values', `1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  ${0.299 * gain} ${0.587 * gain} ${0.114 * gain} 0 ${-luminance * gain}`);
+  return '';
+}
+const colorProbe = document.createElement('div');
+function updateEditorKey() {
+  const color = themeEditorBackground();
+  if (!color || color === editorKeyColor) return;
+  editorKeyColor = color;
+  colorProbe.style.color = color;
+  document.body.append(colorProbe);
+  const channels = getComputedStyle(colorProbe).color.match(/[\d.]+/g)?.map(Number) ?? [0, 0, 0];
+  colorProbe.remove();
+  const luminance = (0.299 * channels[0] + 0.587 * channels[1] + 0.114 * channels[2]) / 255;
+  const gain = 4 * (luminance < 0.5 ? 1 : -1);
+  editorKeyMatrix.setAttribute('values', `1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  ${0.299 * gain} ${0.587 * gain} ${0.114 * gain} 0 ${-luminance * gain}`);
 }
 
 // Webviews (extension panes such as this one, Pokechi or VS Code Pokémon) get the theme as
@@ -246,19 +259,21 @@ function showTime(prefix = '') {
 // "over" draws the video above the UI at partial opacity, which works with any theme.
 // "behind" draws it under the UI, for when the extension has made the theme's backgrounds transparent.
 function applyView() {
-  canvas.style.opacity = String(view.opacity);
-  canvas.style.objectFit = view.fit;
   const behind = view.layer === 'behind' && Boolean(player);
-  canvas.style.zIndex = behind ? '-1' : '99998';
+  for (const surface of surfaces) {
+    surface.style.opacity = String(view.opacity);
+    surface.style.objectFit = view.fit;
+    surface.style.zIndex = behind ? '-1' : '99998';
+  }
   document.body.style.background = behind ? '#000' : '';
   // Rewriting the stylesheet restyles the whole workbench, so only do it when it changes.
   const css = behind ? seeThroughCss : '';
   if (seeThroughStyle.textContent !== css) seeThroughStyle.textContent = css;
   applyWebviewSeeThrough(behind);
-  if (behind) updateMinimapKey();
+  if (behind) updateEditorKey();
   // "video" paints subtitles in the video's layer at its opacity; "top" keeps them solid above the code.
   const withVideo = view.subtitleLayer === 'video';
-  subtitleBox.style.zIndex = withVideo ? canvas.style.zIndex : '99999';
+  subtitleBox.style.zIndex = withVideo ? activeSurface().style.zIndex : '99999';
   subtitleBox.style.opacity = withVideo ? String(view.opacity) : '1';
   gainNode.gain.value = view.volume;
   layout();
@@ -278,7 +293,7 @@ function areaRect() {
   return area ? area.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
 }
 
-// Positions the canvas over the editor part or the whole window, and the label in that area's corner.
+// Positions the picture over the editor part or the whole window, and the label in that area's corner.
 // Styles are only written when the area moved, so an unchanged layout costs no restyle.
 let laidOut = '';
 function layout() {
@@ -287,8 +302,8 @@ function layout() {
   if (key === laidOut) return;
   laidOut = key;
   // Resizing the canvas clears it, so the current frame is decoded again.
-  if (player && sizeCanvas(player)) player.resyncVideo();
-  Object.assign(canvas.style, { left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px` });
+  if (player?.usesCanvas && sizeCanvas(player)) player.resyncVideo();
+  for (const surface of surfaces) Object.assign(surface.style, { left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px` });
   Object.assign(label.style, { right: `${window.innerWidth - rect.left - rect.width + 12}px`, bottom: `${window.innerHeight - rect.top - rect.height + 12}px` });
   Object.assign(subtitleBox.style, {
     left: `${rect.left + rect.width * 0.1}px`,
@@ -302,8 +317,7 @@ const resizeObserver = new ResizeObserver(() => layout());
 resizeObserver.observe(document.documentElement);
 let observedEditor = null;
 // Webviews and the minimap come and go as panes and editors open, so they are checked every
-// 2 s while a video is behind the UI. Reading the minimap's pixel makes Safari wait for the GPU,
-// so that happens only every 10 s.
+// 2 s while a video is behind the UI. A theme change is picked up within 10 s.
 let seeThroughTicks = 0;
 setInterval(() => {
   const editor = document.querySelector('.monaco-workbench .part.editor');
@@ -315,7 +329,7 @@ setInterval(() => {
   if (view.layer !== 'behind' || !player) return;
   applyWebviewSeeThrough(true);
   seeThroughTicks += 1;
-  if (seeThroughTicks % 5 === 0) updateMinimapKey();
+  if (seeThroughTicks % 5 === 0) updateEditorKey();
 }, 2000);
 
 async function ensureDecoder(track) {
@@ -336,40 +350,55 @@ function splitCredentials(url, authorization) {
   return { href: parsed.href, authorization };
 }
 
+// Each call supersedes the one before: switching videos quickly must not leave an older
+// player running, drawing into the same picture.
+let openGeneration = 0;
 async function open(url, authorization) {
+  const generation = ++openGeneration;
+  const current = () => generation === openGeneration;
   player?.dispose();
   player = null;
   subtitles = null;
   subtitleTrack = null;
   error = '';
-  canvas.style.display = 'none';
+  for (const surface of surfaces) surface.style.display = 'none';
   applyView();
   if (!url) return;
   loading = true;
   sendStatus();
   try {
     const request = splitCredentials(url, authorization);
-    loadSubtitles(url, request);
+    loadSubtitles(request, current);
     const { ALL_FORMATS, Input, UrlSource } = await loadMedia();
     const headers = request.authorization ? { headers: { Authorization: request.authorization } } : {};
     const input = new Input({ formats: ALL_FORMATS, source: new UrlSource(request.href, { requestInit: headers, maxCacheSize: CACHE_BYTES, parallelism: 3 }) });
     const videoTrack = await input.getPrimaryVideoTrack();
     if (!videoTrack) throw new Error('the file has no video track');
-    if (!(await videoTrack.canDecode())) throw new Error(`this browser can't decode ${videoTrack.codec ?? videoTrack.internalCodecId} video`);
+    const nativeType = await nativeMimeType(videoTrack);
+    if (!nativeType && !(await videoTrack.canDecode())) {
+      const codec = videoTrack.codec ?? videoTrack.internalCodecId;
+      throw new Error(/mpeg2|mpeg-2/i.test(String(codec))
+        ? 'this is MPEG-2 video (DVD-era), which no browser can decode. Remux or re-encode it to H.264 or HEVC'
+        : `this browser can't decode ${codec} video`);
+    }
     const audioTracks = [];
     for (const track of await input.getAudioTracks()) {
       await ensureDecoder(track);
       if (await track.canDecode()) audioTracks.push(track);
     }
-    if (url !== session.url) return input.dispose?.();
-    player = await createPlayer(input, videoTrack, audioTracks);
-    canvas.style.display = 'block';
+    if (!current()) return input.dispose?.();
+    const created = await createPlayer(input, videoTrack, audioTracks, nativeType);
+    if (!current()) return created.dispose();
+    player = created;
+    activeSurface().style.display = 'block';
     applyView();
     const saved = Number(localStorage.getItem(positionKey(url)));
     if (saved > 0 && saved < player.duration - 5) await player.seekTo(saved);
+    if (!current()) return;
     syncPlayback();
     showTime(audioContext.state === 'running' ? '' : 'Click in the editor to start · ');
   } catch (caught) {
+    if (!current()) return;
     console.error('background-video:', caught);
     const message = String(caught?.message ?? caught);
     const hint = /load failed|failed to fetch|network/i.test(message)
@@ -378,20 +407,22 @@ async function open(url, authorization) {
     error = `${message}${hint}`;
     showLabel(`Background video: ${error}`, 10000);
   } finally {
-    loading = false;
-    sendStatus();
+    if (current()) {
+      loading = false;
+      sendStatus();
+    }
   }
 }
 
 // The subtitle list loads alongside the video, and the window's last choice is restored.
-async function loadSubtitles(url, request) {
+async function loadSubtitles(request, current) {
   let found = null;
   try {
     found = await openSubtitles(request.href, request.authorization);
   } catch (caught) {
     console.error('background-video: subtitles', caught);
   }
-  if (url !== session.url) return;
+  if (!current()) return;
   subtitles = found;
   if (subtitles && session.subtitle >= 0) await selectSubtitle(session.subtitle, { quiet: true });
   sendStatus();
@@ -594,7 +625,8 @@ function contextTimeAt(performanceNow) {
 const stats = { dropped: 0, starved: 0, longestStarve: 0, maxFrameGap: 0, drawTime: 0, draws: 0 };
 let statsVisible = false;
 
-async function createPlayer(input, videoTrack, audioTracks) {
+// nativeType is the MSE MIME type when the video plays through the <video> element, else null.
+async function createPlayer(input, videoTrack, audioTracks, nativeType) {
   const { AudioBufferSink, EncodedPacketSink, VideoSampleSink } = media;
   const duration = await input.computeDuration();
   const videoSink = new VideoSampleSink(videoTrack);
@@ -620,6 +652,18 @@ async function createPlayer(input, videoTrack, audioTracks) {
   const time = () => (playback.playing ? audioContext.currentTime - playback.startTime + playback.timeAtStart : playback.timeAtStart);
   // The media time on screen at a performance.now() moment, following the audio being heard.
   const mediaTimeAt = (performanceNow) => (playback.playing ? contextTimeAt(performanceNow) - playback.startTime + playback.timeAtStart : playback.timeAtStart);
+  const native = nativeType && await createNativeVideo({
+    media,
+    element: videoElement,
+    videoTrack,
+    mimeType: nativeType,
+    duration,
+    clock: { get playing() { return playback.playing; }, heardTime: () => mediaTimeAt(performance.now()) },
+    onError: (caught) => {
+      console.error('background-video: video', caught);
+      showLabel(`Background video: ${caught?.message ?? caught}`, 10000);
+    },
+  });
 
   async function runProducer(generation, start) {
     const iterator = videoSink.samples(start);
@@ -670,6 +714,7 @@ async function createPlayer(input, videoTrack, audioTracks) {
 
   // Starts decoding and reading from timeAtStart, dropping everything queued for the old position.
   function restartVideo() {
+    if (native) return native.seek(playback.timeAtStart);
     const generation = ++playback.generation;
     for (const frame of frames) frame.close();
     frames = [];
@@ -772,17 +817,20 @@ async function createPlayer(input, videoTrack, audioTracks) {
     time,
     get playing() { return playback.playing; },
     get ended() { return playback.ended; },
+    usesCanvas: !native,
     get statsLine() {
       const drawAverage = stats.draws ? stats.drawTime / stats.draws : 0;
-      return `${videoTrack.codec} ${videoTrack.displayWidth}×${videoTrack.displayHeight} · decoded ahead ${frames.length}/${queueSize}`
+      const videoLine = native ? native.statsLine : `canvas · decoded ahead ${frames.length}/${queueSize}`
         + ` · downloaded ahead ${readAhead.seconds.toFixed(1)} s (${(readAhead.bytes / 2 ** 20).toFixed(0)} MB)`
         + `\ndropped ${stats.dropped} · starved ${stats.starved} (longest ${Math.round(stats.longestStarve)} ms)`
-        + ` · longest gap between frames ${Math.round(stats.maxFrameGap)} ms · draw ${drawAverage.toFixed(1)} ms`
+        + ` · longest gap between frames ${Math.round(stats.maxFrameGap)} ms · draw ${drawAverage.toFixed(1)} ms`;
+      return `${videoTrack.codec} ${videoTrack.displayWidth}×${videoTrack.displayHeight} · ${videoLine}`
         + `\naudio ${audioTracks[audioIndex]?.codec ?? 'none'} · ${audioQueue.length} buffers queued · output latency ${Math.round((audioContext.outputLatency ?? audioContext.baseLatency ?? 0) * 1000)} ms`;
     },
     play() {
       playback.startTime = audioContext.currentTime;
       playback.playing = true;
+      native?.play();
       if (!audioSink) return;
       if (audioIterator) {
         dropPlayedAudio();
@@ -796,6 +844,7 @@ async function createPlayer(input, videoTrack, audioTracks) {
       playback.timeAtStart = time();
       playback.playing = false;
       silenceAudio();
+      native?.pause();
     },
     async seekTo(seconds) {
       if (playback.playing) api.pause();
@@ -808,6 +857,7 @@ async function createPlayer(input, videoTrack, audioTracks) {
     },
     // Redraws from the current time, e.g. after the tab was hidden (requestAnimationFrame stops) or the canvas was resized.
     resyncVideo() {
+      if (native) return;
       if (playback.playing) {
         playback.timeAtStart = time();
         playback.startTime = audioContext.currentTime;
@@ -836,13 +886,26 @@ async function createPlayer(input, videoTrack, audioTracks) {
       for (const frame of frames) frame.close();
       frames = [];
       wakeProducer?.();
+      native?.dispose();
+      clearInterval(endTimer);
       input.dispose?.();
     },
   };
 
-  sizeCanvas(api);
-  restartVideo();
-  requestAnimationFrame(render);
+  // The canvas path notices the end in render; the native path checks twice a second.
+  const endTimer = native && setInterval(() => {
+    if (playback.playing && time() >= duration - 0.05) {
+      api.pause();
+      playback.ended = true;
+      showLabel('Finished');
+    }
+  }, 500);
+  if (native) native.start(playback.timeAtStart);
+  else {
+    sizeCanvas(api);
+    restartVideo();
+    requestAnimationFrame(render);
+  }
   return api;
 }
 
@@ -871,7 +934,7 @@ document.body.append(statsBox);
 setInterval(() => {
   statsBox.style.display = statsVisible && player ? 'block' : 'none';
   if (!statsVisible || !player) return;
-  const rect = canvas.getBoundingClientRect();
+  const rect = activeSurface().getBoundingClientRect();
   Object.assign(statsBox.style, { left: `${rect.left + 12}px`, top: `${rect.top + 40}px` });
   statsBox.textContent = player.statsLine;
   Object.assign(stats, { dropped: 0, starved: 0, longestStarve: 0, maxFrameGap: 0, drawTime: 0, draws: 0 });

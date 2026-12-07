@@ -1,0 +1,220 @@
+// Plays the video track through a muted <video> element, which Safari decodes in hardware and
+// presents on the compositor at the display's own cadence. mediabunny remuxes the MKV's video
+// packets into fragmented MP4 (no re-encoding) and Media Source Extensions takes the fragments.
+// The page's CSP (`media-src 'self'`) refuses blob: URLs, so the MediaSource is attached with
+// srcObject. Audio stays on the Web Audio path (Safari's MSE has no Opus or FLAC in MP4), and
+// the video follows the audio clock by nudging playbackRate.
+
+const AHEAD_SECONDS = 20;
+const BEHIND_SECONDS = 5;
+// Drift between picture and sound: under SMOOTH_DRIFT nothing changes, up to SEEK_DRIFT the
+// playback rate leans a few percent, and past that the video jumps to the sound.
+const SMOOTH_DRIFT = 0.03;
+const SEEK_DRIFT = 0.4;
+const SYNC_MS = 200;
+
+const MediaSourceClass = globalThis.ManagedMediaSource ?? globalThis.MediaSource;
+
+// Safari takes a MediaSource as srcObject; Chromium only takes one made in a worker, and
+// throws. Those browsers draw to the canvas instead.
+let srcObjectWorks = null;
+function canAttach() {
+  if (srcObjectWorks === null) {
+    try {
+      document.createElement('video').srcObject = new MediaSourceClass();
+      srcObjectWorks = true;
+    } catch {
+      srcObjectWorks = false;
+    }
+  }
+  return srcObjectWorks;
+}
+
+// The MIME type for the remuxed track, or null when this browser's MSE can't take it.
+// mediabunny writes HEVC with an hvc1 sample entry, whichever form the MKV declared.
+export async function nativeMimeType(videoTrack) {
+  if (!MediaSourceClass || !canAttach()) return null;
+  let codec;
+  try {
+    codec = (await videoTrack.getCodecParameterString())?.replace(/^hev1\./, 'hvc1.');
+  } catch {
+    return null;
+  }
+  const type = codec && `video/mp4; codecs="${codec}"`;
+  return type && MediaSourceClass.isTypeSupported(type) ? type : null;
+}
+
+// clock.heardTime() is the media time of the sound being heard, clock.playing whether it runs.
+export async function createNativeVideo({ media, element, videoTrack, mimeType, duration, clock, onError }) {
+  const { AppendOnlyStreamTarget, EncodedPacketSink, EncodedVideoPacketSource, Mp4OutputFormat, Output } = media;
+  const mediaSource = new MediaSourceClass();
+  element.muted = true;
+  element.playsInline = true;
+  // ManagedMediaSource needs either an AirPlay alternative or remote playback turned off.
+  element.disableRemotePlayback = true;
+  const opened = new Promise((resolve) => mediaSource.addEventListener('sourceopen', resolve, { once: true }));
+  element.srcObject = mediaSource;
+  await opened;
+  mediaSource.duration = duration;
+  const sourceBuffer = mediaSource.addSourceBuffer(mimeType);
+  const packetSink = new EncodedPacketSink(videoTrack);
+  const decoderConfig = await videoTrack.getDecoderConfig();
+
+  const state = { generation: 0, disposed: false, appendedEnd: 0, drift: 0, seeks: 0, droppedBase: 0 };
+  // ManagedMediaSource says when the browser wants data; MediaSource always does.
+  let streaming = mediaSource.streaming ?? true;
+  mediaSource.addEventListener('startstreaming', () => { streaming = true; });
+  mediaSource.addEventListener('endstreaming', () => { streaming = false; });
+
+  const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+  const updated = () => (sourceBuffer.updating
+    ? new Promise((resolve) => sourceBuffer.addEventListener('updateend', resolve, { once: true }))
+    : Promise.resolve());
+  const bufferedEnd = () => {
+    const ranges = sourceBuffer.buffered;
+    for (let index = 0; index < ranges.length; index += 1) {
+      if (ranges.start(index) <= element.currentTime + 0.5 && ranges.end(index) >= element.currentTime) return ranges.end(index);
+    }
+    return element.currentTime;
+  };
+
+  // Appends one chunk, first freeing what was played long ago when the browser is out of room.
+  async function append(data) {
+    for (let attempt = 0; ; attempt += 1) {
+      await updated();
+      try {
+        sourceBuffer.appendBuffer(data);
+        await updated();
+        return;
+      } catch (error) {
+        if (error.name !== 'QuotaExceededError' || attempt > 20) throw error;
+        await trimBehind(0.5);
+        await sleep(500);
+      }
+    }
+  }
+
+  async function trimBehind(keepSeconds = BEHIND_SECONDS) {
+    const before = element.currentTime - keepSeconds;
+    if (sourceBuffer.buffered.length && sourceBuffer.buffered.start(0) < before - 1) {
+      await updated();
+      sourceBuffer.remove(0, before);
+      await updated();
+    }
+  }
+
+  // Remuxes from the key frame at or before `start` until the file ends or a seek replaces this run.
+  async function feed(generation, start) {
+    let output = null;
+    try {
+      let packet = (await packetSink.getKeyPacket(start)) ?? (await packetSink.getFirstPacket());
+      const current = () => generation === state.generation && !state.disposed;
+      // The init segment and each fragment arrive here in order, and go to the SourceBuffer as they come.
+      const writable = new WritableStream({ write: (chunk) => (current() ? append(chunk) : undefined) });
+      output = new Output({ format: new Mp4OutputFormat({ fastStart: 'fragmented', minimumFragmentDuration: 1 }), target: new AppendOnlyStreamTarget(writable) });
+      const source = new EncodedVideoPacketSource(videoTrack.codec);
+      output.addVideoTrack(source);
+      await output.start();
+      let first = true;
+      while (packet && current()) {
+        while (current() && (!streaming || packet.timestamp - element.currentTime > AHEAD_SECONDS)) {
+          await trimBehind();
+          await sleep(250);
+        }
+        if (!current()) break;
+        await source.add(packet, first ? { decoderConfig } : undefined);
+        first = false;
+        state.appendedEnd = packet.timestamp;
+        packet = await packetSink.getNextPacket(packet);
+      }
+      if (!current()) return void output.cancel();
+      await output.finalize();
+      await updated();
+      if (current() && mediaSource.readyState === 'open') mediaSource.endOfStream();
+    } catch (error) {
+      if (!state.disposed && generation === state.generation) onError(error);
+      output?.cancel().catch(() => {});
+    }
+  }
+
+  // Starts feeding from `time`, dropping what was buffered for another position.
+  async function restart(time) {
+    const generation = ++state.generation;
+    await updated();
+    if (sourceBuffer.buffered.length) {
+      sourceBuffer.remove(0, Infinity);
+      await updated();
+    }
+    if (generation !== state.generation) return;
+    element.currentTime = time;
+    feed(generation, time);
+  }
+
+  const isBuffered = (time) => {
+    const ranges = sourceBuffer.buffered;
+    for (let index = 0; index < ranges.length; index += 1) {
+      if (ranges.start(index) <= time && ranges.end(index) > time + 0.5) return true;
+    }
+    return false;
+  };
+
+  // Keeps the picture on the sound: lean the rate for small drift, jump for large drift.
+  const syncTimer = setInterval(() => {
+    if (state.disposed) return;
+    if (!clock.playing) {
+      if (!element.paused) element.pause();
+      return;
+    }
+    if (element.paused && !element.ended) element.play().catch(() => {});
+    if (element.readyState < 2 || element.seeking) return;
+    const target = clock.heardTime();
+    const drift = element.currentTime - target;
+    state.drift = drift;
+    if (Math.abs(drift) > SEEK_DRIFT) {
+      state.seeks += 1;
+      if (isBuffered(target)) element.currentTime = target;
+      else restart(target);
+      element.playbackRate = 1;
+    } else if (Math.abs(drift) > SMOOTH_DRIFT) {
+      element.playbackRate = Math.min(1.05, Math.max(0.95, 1 - drift / 2));
+    } else if (element.playbackRate !== 1) {
+      element.playbackRate = 1;
+    }
+  }, SYNC_MS);
+
+  return {
+    play() {
+      // A seek makes the decoder start again from a key frame, so resume in place when close enough.
+      if (Math.abs(element.currentTime - clock.heardTime()) > SEEK_DRIFT) element.currentTime = clock.heardTime();
+      element.play().catch(() => {});
+    },
+    pause() {
+      element.pause();
+    },
+    seek(time) {
+      if (isBuffered(time)) element.currentTime = time;
+      else restart(time);
+    },
+    start(time) {
+      restart(time);
+    },
+    get statsLine() {
+      const quality = element.getVideoPlaybackQuality?.();
+      const dropped = quality ? quality.droppedVideoFrames - state.droppedBase : 0;
+      if (quality) state.droppedBase = quality.droppedVideoFrames;
+      const line = `native video · buffered ahead ${Math.max(0, bufferedEnd() - element.currentTime).toFixed(1)} s`
+        + `\ndropped ${dropped} · sound sync ${Math.round(state.drift * 1000)} ms · rate ${element.playbackRate.toFixed(2)} · jumps ${state.seeks}`;
+      state.seeks = 0;
+      return line;
+    },
+    dispose() {
+      state.disposed = true;
+      state.generation += 1;
+      clearInterval(syncTimer);
+      element.pause();
+      element.removeAttribute('src');
+      element.srcObject = null;
+      element.load();
+    },
+  };
+}

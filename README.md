@@ -49,7 +49,7 @@ With **See-through UI** on (the default), the video is drawn behind the editor a
 Borders keep the panes apart, and syntax colors, menus, dialogs and hovers keep your theme's colors.
 Opacity then works as the video's brightness. This only changes CSS in the page; your settings and theme are untouched.
 It also clears the backgrounds of extension panes (webviews such as Pokechi), which code-server serves from the editor's own origin. VS Code Web serves webviews from another origin, so those keep their colors.
-The minimap paints its background into a canvas, so an SVG filter keys that color out and keeps the code.
+The minimap and the overview ruler beside the scroll bar paint the editor background into canvases, so an SVG filter keys that color out and keeps the code and the marks.
 With it off, the video is drawn over the UI at the chosen opacity, which works with any theme.
 
 ## Cross-origin sources
@@ -64,8 +64,10 @@ The editor's CSP only allows `https:` URLs from other origins.
 - The extension copies a bundled player into the editor's `out/vs/code/browser/workbench/background-video/` folder.
   It also adds a `<script>` tag to `workbench.html`, which the page's `script-src 'self'` CSP allows.
   An editor update restores `workbench.html`, and the next activation adds the tag again.
-- The player uses [mediabunny](https://mediabunny.dev) to read the file with HTTP range requests and to decode it with WebCodecs.
-  It draws the frames to a canvas and plays the audio through Web Audio, so it needs no `<video>` element and no CSP change.
+- The player uses [mediabunny](https://mediabunny.dev) to read the file with HTTP range requests.
+  In Safari, mediabunny remuxes the video track (H.264 or HEVC, no re-encoding) into fragmented MP4 for a muted `<video>` through Media Source Extensions, so the hardware decoder and the compositor pace the frames.
+  The page's CSP blocks `blob:` media URLs, so the MediaSource is attached with `srcObject`, which Safari supports. Chromium doesn't, so there the frames are decoded with WebCodecs and drawn to a canvas.
+  Audio always plays through Web Audio, and the picture follows it by adjusting the video's playback rate a few percent.
   Audio formats that WebCodecs can't decode use mediabunny's WebAssembly decoders, which load only when a file needs one.
 - The pane is a webview, a frame inside the editor page. It sends controls to the player with `postMessage`, and the player answers at once with its time, duration and tracks.
   Library clicks and Command Palette commands go from the extension to the pane and then to the page the same way. Each window has its own pane, so they reach only that window.
@@ -73,7 +75,8 @@ The editor's CSP only allows `https:` URLs from other origins.
 - Display settings are ordinary VS Code user settings. The page can't read them, so the pane sends them to it when the window loads and when they change.
   An open window doesn't hear about another window's settings change from VS Code, so each page also saves them to `localStorage`, and the browser passes the change to the other windows' pages.
   code-server doesn't reload a `settings.json` edited outside the editor, so a hand edit applies after a reload.
-- Playback reads up to 30 seconds (at most 96 MB) ahead over three parallel range requests, and decodes a few frames ahead. Frames are drawn to a canvas no larger than the screen and freed right away. **Show playback stats** overlays how far ahead it has downloaded and decoded, dropped frames and the longest waits for a frame.
+- The `<video>` path buffers 20 seconds ahead and drops what is more than 5 seconds behind. The canvas path reads up to 30 seconds (at most 96 MB) ahead over three parallel range requests and decodes a few frames ahead, into a canvas no larger than the screen.
+  **Show playback stats** overlays the path in use, how far ahead it has buffered, dropped frames, and (for `<video>`) how far the picture is from the sound.
 - FLAC is decoded by [`@wasm-audio-decoders/flac`](https://github.com/eshaz/wasm-audio-decoders), because WebCodecs in Safari has no FLAC decoder.
 - **Background Video: Remove Player from Editor** removes the tag and the folder.
 
