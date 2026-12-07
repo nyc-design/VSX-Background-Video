@@ -1,0 +1,37 @@
+body {
+  padding: 8px 12px;
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size);
+  color: var(--vscode-foreground);
+}
+.row { display: flex; gap: 6px; margin-bottom: 8px; }
+.transport button { flex: 1; }
+label { display: block; margin-top: 10px; }
+label input, label select { display: block; width: 100%; margin-top: 4px; }
+label.checkbox { display: flex; gap: 6px; align-items: flex-start; }
+label.checkbox input { display: inline; width: auto; margin: 2px 0 0; }
+input[type="text"], select {
+  box-sizing: border-box;
+  padding: 3px 6px;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, transparent);
+}
+input[type="text"] { flex: 1; min-width: 0; }
+input[type="range"] { width: 100%; accent-color: var(--vscode-button-background); }
+button {
+  padding: 4px 8px;
+  color: var(--vscode-button-secondaryForeground);
+  background: var(--vscode-button-secondaryBackground);
+  border: none;
+  cursor: pointer;
+}
+button.primary, button[type="submit"] {
+  color: var(--vscode-button-foreground);
+  background: var(--vscode-button-background);
+}
+button:disabled { opacity: 0.5; cursor: default; }
+.muted { color: var(--vscode-descriptionForeground); }
+#time { font-variant-numeric: tabular-nums; }
+#status { margin-top: 12px; white-space: pre-wrap; }
+#status.error { color: var(--vscode-errorForeground); }

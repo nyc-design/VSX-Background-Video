@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src {{cspSource}}; style-src {{cspSource}};">
+  <link rel="stylesheet" href="{{style}}">
+</head>
+<body>
+  <form id="open-form" class="row">
+    <input id="url" type="text" placeholder="https://… .mkv or .mp4" spellcheck="false">
+    <button id="open" type="submit">Open</button>
+  </form>
+
+  <div class="row transport">
+    <button id="back" title="Back 10 s (Ctrl+Alt+,)">−10</button>
+    <button id="play" class="primary" title="Play/Pause (Ctrl+Alt+P)">Play</button>
+    <button id="forward" title="Forward 30 s (Ctrl+Alt+.)">+30</button>
+    <button id="close" title="Close the video">Close</button>
+  </div>
+  <input id="seek" type="range" min="0" max="1" step="0.0005" value="0" disabled>
+  <div id="time" class="muted">0:00 / 0:00</div>
+
+  <label>Volume <span id="volume-value"></span>
+    <input id="volume" type="range" min="0" max="1" step="0.01">
+  </label>
+  <label>Opacity <span id="opacity-value"></span>
+    <input id="opacity" type="range" min="0" max="1" step="0.01">
+  </label>
+  <label class="checkbox"><input id="see-through" type="checkbox"> See-through UI (video behind the editor, theme backgrounds cleared)</label>
+  <label>Fit
+    <select id="fit">
+      <option value="cover">Cover (fill, crop edges)</option>
+      <option value="contain">Contain (whole frame)</option>
+    </select>
+  </label>
+  <label>Area
+    <select id="area">
+      <option value="fullscreen">Full window</option>
+      <option value="editor">Editor only</option>
+    </select>
+  </label>
+  <label>Audio track
+    <select id="audio-track" disabled></select>
+  </label>
+
+  <div id="status" class="muted"></div>
+  <script src="{{script}}"></script>
+</body>
+</html>

@@ -1,0 +1,168 @@
+{
+  "name": "background-video",
+  "displayName": "Background Video",
+  "description": "Plays a video (including MKV) behind the editor in code-server and VS Code Web.",
+  "version": "0.2.0",
+  "publisher": "nyc-design",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nyc-design/VSX-Background-Video.git"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": true
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "backgroundVideo",
+          "title": "Background Video",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "backgroundVideo": [
+        {
+          "type": "webview",
+          "id": "backgroundVideo.pane",
+          "name": "Player"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "backgroundVideo.togglePlay",
+        "key": "ctrl+alt+p"
+      },
+      {
+        "command": "backgroundVideo.skipForward",
+        "key": "ctrl+alt+."
+      },
+      {
+        "command": "backgroundVideo.skipBack",
+        "key": "ctrl+alt+,"
+      }
+    ],
+    "commands": [
+      {
+        "command": "backgroundVideo.open",
+        "title": "Open URL",
+        "category": "Background Video"
+      },
+      {
+        "command": "backgroundVideo.togglePlay",
+        "title": "Play/Pause",
+        "category": "Background Video"
+      },
+      {
+        "command": "backgroundVideo.skipForward",
+        "title": "Skip Forward 30 Seconds",
+        "category": "Background Video"
+      },
+      {
+        "command": "backgroundVideo.skipBack",
+        "title": "Skip Back 10 Seconds",
+        "category": "Background Video"
+      },
+      {
+        "command": "backgroundVideo.seek",
+        "title": "Go to Time",
+        "category": "Background Video"
+      },
+      {
+        "command": "backgroundVideo.nextAudioTrack",
+        "title": "Next Audio Track",
+        "category": "Background Video"
+      },
+      {
+        "command": "backgroundVideo.close",
+        "title": "Close Video",
+        "category": "Background Video"
+      },
+      {
+        "command": "backgroundVideo.uninstall",
+        "title": "Remove Player from Editor",
+        "category": "Background Video"
+      }
+    ],
+    "configuration": {
+      "title": "Background Video",
+      "properties": {
+        "backgroundVideo.url": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Video URL. MKV and MP4 with H.264 or HEVC video work. For Basic auth use `https://user:password@host/path`. The source must allow cross-origin reads (CORS), or Safari's \"Disable cross-origin restrictions\" developer setting must be on."
+        },
+        "backgroundVideo.area": {
+          "type": "string",
+          "enum": [
+            "editor",
+            "fullscreen"
+          ],
+          "default": "fullscreen",
+          "description": "Where the video is drawn."
+        },
+        "backgroundVideo.opacity": {
+          "type": "number",
+          "default": 0.4,
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Video opacity. With See-through UI on, the video is behind the UI and this is its brightness; otherwise it's drawn over the UI, so keep it low enough to read code."
+        },
+        "backgroundVideo.seeThrough": {
+          "type": "boolean",
+          "default": true,
+          "description": "While a video is open, draw it behind the UI and make the theme's background colors transparent (CSS in the page only; no settings are changed). Syntax colors stay the theme's."
+        },
+        "backgroundVideo.fit": {
+          "type": "string",
+          "enum": [
+            "cover",
+            "contain"
+          ],
+          "default": "cover",
+          "description": "cover fills the area and crops; contain shows the whole frame."
+        },
+        "backgroundVideo.volume": {
+          "type": "number",
+          "default": 1,
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Audio volume."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "node build.mjs"
+  },
+  "devDependencies": {
+    "@mediabunny/ac3": "^1.66.5",
+    "@mediabunny/dts": "^1.66.5",
+    "@mediabunny/truehd": "^1.66.5",
+    "esbuild": "^0.25.0",
+    "mediabunny": "^1.66.5"
+  },
+  "homepage": "https://github.com/nyc-design/VSX-Background-Video",
+  "bugs": {
+    "url": "https://github.com/nyc-design/VSX-Background-Video/issues"
+  }
+}
