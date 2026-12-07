@@ -109,7 +109,9 @@ function assText(payload) {
   if (/\{[^}]*\\(p[1-9]|pos\(|move\()/.test(text)) return '';
   return text.replace(/\{[^}]*\}/g, '').replace(/\\[Nn]/g, '\n').replace(/\\h/g, ' ').trim();
 }
-const plainText = (payload) => payload.replace(/<[^>]*>/g, '').replace(/\{\\[^}]*\}/g, '').trim();
+// SubRip and WebVTT cues can hold HTML tags and entities ("<i>Tom &amp; Jerry</i>"), and some
+// carry ASS override tags. An inert parsed document drops the tags and decodes the entities.
+const plainText = (payload) => new DOMParser().parseFromString(payload.replace(/\{\\[^}]*\}/g, ''), 'text/html').body.textContent.trim();
 
 async function inflate(data) {
   const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate'));

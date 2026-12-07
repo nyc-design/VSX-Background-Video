@@ -10,20 +10,16 @@ import '@vscode-elements/elements/dist/vscode-single-select/index.js';
 import '@vscode-elements/elements/dist/vscode-textfield/index.js';
 import '@vscode-elements/elements/dist/vscode-toolbar-button/index.js';
 import '@vscode-elements/elements/dist/vscode-toolbar-container/index.js';
+import { DISPLAY_KEYS, PAGE_SOURCE, PANE_SOURCE, PLAYER_NOT_RUNNING, SKIP_BACK_SECONDS, SKIP_FORWARD_SECONDS, formatTime, isChildFrame } from './common.js';
 
 const vscode = acquireVsCodeApi();
 const element = (id) => document.getElementById(id);
-const PANE = 'background-video-pane';
-const PAGE = 'background-video-page';
 // How long a command waits for the page to answer before the pane gives up on it.
 const PAGE_WAIT_MS = 6000;
-// The page sends status at least every 2 s, so a longer silence means its player stopped.
-const PAGE_SILENT_MS = 5000;
+const HELLO_RETRY_MS = 1000;
 const OUTBOX_LIMIT = 50;
-const PLAYER_NOT_RUNNING = 'the player isn\'t running in this window. Reload the window after installing or updating the extension.';
 
 let status = null;
-let lastStatusAt = 0;
 let seeking = false;
 let shortcuts = {};
 let shownUrl = null;
@@ -31,9 +27,11 @@ let reported = '';
 let lastSettings = null;
 let displaySent = false;
 // The workbench page's origin, learned from its first status. Commands go only there.
+// The pane lives inside the page, so once the page has answered it stays.
 let pageOrigin = null;
 // Commands waiting for the page, e.g. { action: 'open', value, relayId: 3, at }.
 const outbox = [];
+let outboxTimer = null;
 
 // Writes a property only when it changes. The page sends status twice a second while playing.
 const setIfChanged = (target, key, value) => {
@@ -41,50 +39,49 @@ const setIfChanged = (target, key, value) => {
 };
 
 const toExtension = (message) => vscode.postMessage(message);
-const pageAnswering = () => pageOrigin !== null && Date.now() - lastStatusAt < PAGE_SILENT_MS;
 
 // Tells the extension whether a command it relayed (relayId) reached the page.
 function answerRelay(item, ok) {
   if (item.relayId !== undefined) toExtension({ type: 'relayed', id: item.relayId, ok, error: ok ? undefined : PLAYER_NOT_RUNNING });
 }
 
+// Fails the commands the page hasn't taken within PAGE_WAIT_MS, with one timer for the oldest.
+function expireOutbox() {
+  clearTimeout(outboxTimer);
+  outboxTimer = null;
+  while (outbox.length && Date.now() - outbox[0].at >= PAGE_WAIT_MS) answerRelay(outbox.shift(), false);
+  if (outbox.length) outboxTimer = setTimeout(expireOutbox, outbox[0].at + PAGE_WAIT_MS - Date.now());
+}
+
 // Commands wait until the page has answered and then go only to its origin, never '*',
 // because open carries the Library's Basic auth header.
 function flushOutbox() {
-  if (!pageAnswering()) return;
-  for (const item of outbox.splice(0)) {
-    window.top.postMessage({ source: PANE, action: item.action, value: item.value }, pageOrigin);
-    answerRelay(item, true);
+  if (pageOrigin !== null) {
+    for (const item of outbox.splice(0)) {
+      window.top.postMessage({ source: PANE_SOURCE, action: item.action, value: item.value }, pageOrigin);
+      answerRelay(item, true);
+    }
   }
+  expireOutbox();
 }
 function toPage(action, value, relayId) {
   outbox.push({ action, value, relayId, at: Date.now() });
   if (outbox.length > OUTBOX_LIMIT) answerRelay(outbox.shift(), false);
   flushOutbox();
 }
-function expireOutbox() {
-  while (outbox.length && Date.now() - outbox[0].at > PAGE_WAIT_MS) answerRelay(outbox.shift(), false);
-}
-// The hello carries nothing, so it can go before the page's origin is known.
-const sayHello = () => window.top.postMessage({ source: PANE, action: 'hello' }, '*');
 
-// The extension's messages come from the webview host frame, this frame's real parent. VS Code
-// sets window.parent to window here, so the host is recognised by having this frame as a child.
-function isHostFrame(source) {
-  try {
-    for (let index = 0; index < source.length; index += 1) if (source[index] === window) return true;
-  } catch {
-    // Not a window.
+// The hello carries nothing, so it can go before the page's origin is known. The page answers
+// with its status; until it does, the hello repeats for PAGE_WAIT_MS.
+let helloTimer = null;
+function greetPage(started = Date.now()) {
+  window.top.postMessage({ source: PANE_SOURCE, action: 'hello' }, '*');
+  if (Date.now() - started < PAGE_WAIT_MS) helloTimer = setTimeout(() => greetPage(started), HELLO_RETRY_MS);
+  else {
+    element('status').className = 'status error';
+    element('status').textContent = `Background Video: ${PLAYER_NOT_RUNNING}`;
   }
-  return false;
 }
 
-const formatTime = (seconds) => {
-  const whole = Math.max(0, Math.floor(seconds || 0));
-  const hours = Math.floor(whole / 3600);
-  const minutes = String(Math.floor((whole % 3600) / 60)).padStart(hours ? 2 : 1, '0');
-  return `${hours ? `${hours}:` : ''}${minutes}:${String(whole % 60).padStart(2, '0')}`;
-};
 const fileName = (url) => {
   try {
     return decodeURIComponent(new URL(url).pathname.split('/').filter(Boolean).pop() ?? url);
@@ -138,8 +135,8 @@ element('open').addEventListener('click', openTypedUrl);
 element('close').addEventListener('click', () => toPage('close'));
 
 element('play').addEventListener('click', () => toPage('paused', !status?.paused));
-element('back').addEventListener('click', () => toPage('skip', -10));
-element('forward').addEventListener('click', () => toPage('skip', 30));
+element('back').addEventListener('click', () => toPage('skip', -SKIP_BACK_SECONDS));
+element('forward').addEventListener('click', () => toPage('skip', SKIP_FORWARD_SECONDS));
 element('seek').addEventListener('input', () => {
   seeking = true;
   paintSlider(element('seek'));
@@ -166,21 +163,13 @@ function fillSelect(select, options) {
 
 const withShortcut = (text, name) => (shortcuts[name] ? `${text} (${shortcuts[name]})` : text);
 function renderShortcuts() {
-  for (const [id, text, name] of [['back', 'Back 10 seconds', 'skipBack'], ['forward', 'Forward 30 seconds', 'skipForward']]) {
+  for (const [id, text, name] of [['back', `Back ${SKIP_BACK_SECONDS} seconds`, 'skipBack'], ['forward', `Forward ${SKIP_FORWARD_SECONDS} seconds`, 'skipForward']]) {
     element(id).label = element(id).title = withShortcut(text, name);
   }
 }
 
 // The page can't read VS Code settings, so the pane passes on the display ones.
-const displayOf = (settings) => ({
-  opacity: settings.opacity,
-  fit: settings.fit,
-  area: settings.area,
-  volume: settings.volume,
-  subtitleLayer: settings.subtitleLayer,
-  layer: settings.seeThrough ? 'behind' : 'over',
-  shortcuts: settings.shortcuts || {},
-});
+const displayOf = (settings) => ({ ...Object.fromEntries(DISPLAY_KEYS.map((key) => [key, settings[key]])), shortcuts: settings.shortcuts || {} });
 
 // Shows display values in the controls, leaving alone the one being changed.
 function renderDisplay(display) {
@@ -190,7 +179,7 @@ function renderDisplay(display) {
     paintSlider(element(key));
   }
   for (const key of ['fit', 'area', 'subtitleLayer']) setIfChanged(element(key), 'value', display[key]);
-  setIfChanged(element('see-through'), 'checked', display.layer === 'behind');
+  setIfChanged(element('see-through'), 'checked', Boolean(display.seeThrough));
 }
 
 // The first settings go to the page in full. Later ones only pass on what changed: VS Code
@@ -212,6 +201,7 @@ function renderSettings(settings) {
 }
 
 function renderStatus(next) {
+  clearTimeout(helloTimer);
   // The page may load after the pane's first settings, so it gets them once more on its first status.
   if (!displaySent && lastSettings) {
     displaySent = true;
@@ -219,7 +209,7 @@ function renderStatus(next) {
   }
   status = next;
   if (status.display) renderDisplay(status.display);
-  lastStatusAt = Date.now();
+  setIfChanged(element('stats'), 'checked', Boolean(status.stats));
   const hasVideo = Boolean(status.duration);
   if (status.url !== shownUrl && document.activeElement !== element('url')) {
     if (status.url) element('url').value = status.url;
@@ -261,35 +251,27 @@ function renderStatus(next) {
   let message = '';
   if (status.error) message = status.error;
   else if (status.loading) message = 'Opening…';
-  else if (status.buffering && status.audioUnlocked) message = 'Buffering…';
-  else if (status.url && !status.audioUnlocked) message = 'Click or type in the editor once to start the sound.';
+  else if (status.needsClick) message = 'Click or type in the editor once to start the sound.';
+  else if (status.buffering) message = 'Buffering…';
   setIfChanged(element('status'), 'textContent', message);
   setIfChanged(element('status'), 'className', status.error ? 'status error' : 'status');
 }
 
 window.addEventListener('message', (event) => {
   const message = event.data;
-  if (message?.source === PAGE) {
+  if (message?.source === PAGE_SOURCE) {
     // Any frame can post here, so status counts only from the workbench page itself.
     if (event.source !== window.top) return;
     pageOrigin = event.origin;
     renderStatus(message);
     flushOutbox();
-  } else if (isHostFrame(event.source)) {
+  } else if (isChildFrame(event.source, window)) {
+    // The extension's messages come from the webview host frame, this frame's real parent.
     if (message?.type === 'settings') renderSettings(message.settings);
     // This window's commands from the extension (Library clicks, palette commands), passed on to the page.
     else if (message?.type === 'relay') toPage(message.action, message.value, message.id);
   }
 });
 
-// The page forgets a pane it hasn't heard from in a few seconds, so keep saying hello.
-sayHello();
-setInterval(expireOutbox, 500);
-setInterval(() => {
-  sayHello();
-  if (Date.now() - lastStatusAt > PAGE_SILENT_MS) {
-    element('status').className = 'status';
-    element('status').textContent = 'The player isn\'t running in this window. Reload the window after installing or updating the extension.';
-  }
-}, 2000);
+greetPage();
 toExtension({ type: 'ready' });

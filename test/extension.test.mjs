@@ -1,4 +1,3 @@
-// Run with: node --test --experimental-test-module-mocks test/
 import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -28,7 +27,6 @@ function fakeContext(globalState = new Map()) {
   return {
     extensionPath,
     extensionUri: extensionPath,
-    extension: { packageJSON: { version: '0.4.9' } },
     subscriptions: [],
     secrets,
     globalState: {
@@ -102,8 +100,11 @@ test('other URLs get their Library credentials, and invalid ones fail without ec
   await assert.rejects(extension.playRequest('neil:secret@host/a.mkv', library), (error) => !error.message.includes('secret'));
 });
 
-test('withoutCredentials strips user:password for display', () => {
-  assert.equal(extension.withoutCredentials('https://neil:secret@dav.example.com/a.mkv'), 'https://dav.example.com/a.mkv');
+test('Go to Time takes h:mm:ss, m:ss or seconds, and refuses anything else', () => {
+  assert.equal(extension.parseTime('1:02:03'), 3723);
+  assert.equal(extension.parseTime(' 2:03 '), 123);
+  assert.equal(extension.parseTime('90.5'), 90.5);
+  for (const text of ['', ' ', '1::2', '-5', 'abc', '1:2x']) assert.equal(extension.parseTime(text), undefined, JSON.stringify(text));
 });
 
 // A webview view whose pane script answers like src/pane.js would.

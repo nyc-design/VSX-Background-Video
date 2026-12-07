@@ -171,8 +171,9 @@ class Library {
   async removeSource(node) {
     const source = node?.source;
     if (!source) return;
-    await this.context.secrets.delete(secretKey(source));
+    // Settings go first, as in addSource: if VS Code refuses the write, the source and its password both stay.
     await settings().update('webdavSources', this.sources().filter((existing) => existing.url !== source.url), vscode.ConfigurationTarget.Global);
+    await this.context.secrets.delete(secretKey(source));
     this.refresh();
   }
 }

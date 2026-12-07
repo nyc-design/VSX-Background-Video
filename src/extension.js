@@ -3,6 +3,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { Library } = require('./library');
+const { DISPLAY_KEYS, PLAYER_NOT_RUNNING, SKIP_BACK_SECONDS, SKIP_FORWARD_SECONDS, withoutCredentials } = require('./common.js');
 
 const BLOCK_START = '<!-- background-video-start -->';
 const BLOCK_END = '<!-- background-video-end -->';
@@ -79,6 +80,7 @@ function installPlayer(context) {
 
   const htmlFile = path.join(workbenchDir(), 'workbench.html');
   const original = fs.readFileSync(htmlFile, 'utf8');
+  if (!original.includes('</html>')) throw new Error(`${htmlFile} has no </html> to add the player before`);
   const scriptUrl = `{{WORKBENCH_WEB_BASE_URL}}/out/vs/code/browser/workbench/background-video/player.js?v=${build}`;
   const patched = original
     .replace(BLOCK_PATTERN, '')
@@ -96,22 +98,11 @@ function uninstallPlayer() {
   fs.rmSync(playerDir(), { recursive: true, force: true });
 }
 
-// "1:02:03", "2:03" or "123" to seconds.
+// "1:02:03", "2:03" or "123" to seconds; anything else, including "", to undefined.
 function parseTime(text) {
-  const parts = text.trim().split(':').map(Number);
-  if (!parts.length || parts.some((part) => !Number.isFinite(part) || part < 0)) return undefined;
-  return parts.reduce((total, part) => total * 60 + part, 0);
-}
-
-// Removes user:password from a URL, for showing it.
-function withoutCredentials(url) {
-  try {
-    const parsed = new URL(url);
-    parsed.username = parsed.password = '';
-    return parsed.href;
-  } catch {
-    return String(url ?? '');
-  }
+  const parts = text.trim().split(':');
+  if (parts.some((part) => !/^\d+(\.\d+)?$/.test(part))) return undefined;
+  return parts.reduce((total, part) => total * 60 + Number(part), 0);
 }
 
 // What the player is asked to open. https://user:password@host/path becomes a Basic header here,
@@ -132,12 +123,23 @@ async function playRequest(url, library) {
   return { url: withoutCredentials(parsed.href), authorization };
 }
 
-const PERSISTED_KEYS = ['opacity', 'volume', 'fit', 'area', 'seeThrough', 'subtitleLayer'];
 const PANE_WAIT_MS = 5000;
 // The pane holds a command for up to PAGE_WAIT_MS (6 s, in src/pane.js) until the page answers it,
 // then says whether it went through; this waits a little longer for that answer.
 const RELAY_ANSWER_MS = 8000;
-const PLAYER_NOT_RUNNING = 'the player isn\'t running in this window. Reload the window after installing or updating the extension.';
+
+// Waits for start(resolve) to call resolve, or gives fallback after milliseconds.
+async function settleWithin(milliseconds, fallback, start) {
+  let timer;
+  try {
+    return await new Promise((resolve) => {
+      timer = setTimeout(() => resolve(fallback), milliseconds);
+      start(resolve);
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // Shows failures instead of dropping them. For example, VS Code refuses every settings
 // write while settings.json has a syntax error, and then Open and Close would do nothing.
@@ -169,7 +171,7 @@ function createPaneProvider(context, settings, handlers) {
   };
   const postSettings = () => {
     const config = settings();
-    post({ type: 'settings', settings: Object.fromEntries(['url', 'shortcuts', ...PERSISTED_KEYS].map((key) => [key, config.get(key)])) });
+    post({ type: 'settings', settings: Object.fromEntries(['url', 'shortcuts', ...DISPLAY_KEYS].map((key) => [key, config.get(key)])) });
   };
   return {
     resolveWebviewView(webviewView) {
@@ -197,7 +199,7 @@ function createPaneProvider(context, settings, handlers) {
         }
         if (message.type === 'open') await handlers.open(String(message.url));
         if (message.type === 'status') handlers.showStatus(message);
-        if (message.type === 'setting' && PERSISTED_KEYS.includes(message.key)) {
+        if (message.type === 'setting' && DISPLAY_KEYS.includes(message.key)) {
           await settings().update(message.key, message.value, vscode.ConfigurationTarget.Global);
         }
       }));
@@ -215,24 +217,16 @@ function createPaneProvider(context, settings, handlers) {
     async relay(action, value) {
       if (!ready) {
         if (!view) await vscode.commands.executeCommand('backgroundVideo.pane.focus');
-        let timer;
-        await new Promise((resolve) => {
-          waitingForReady.push(resolve);
-          timer = setTimeout(resolve, PANE_WAIT_MS);
-        });
-        clearTimeout(timer);
+        await settleWithin(PANE_WAIT_MS, undefined, (resolve) => waitingForReady.push(resolve));
       }
       if (!ready) throw new Error('the Player pane didn\'t open, so this window\'s player can\'t be reached. Open the Background Video side bar and try again.');
       const id = nextRelayId++;
-      let timer;
-      const answer = await new Promise((resolve) => {
+      const answer = await settleWithin(RELAY_ANSWER_MS, { ok: false }, (resolve) => {
         relayAnswers.set(id, resolve);
-        timer = setTimeout(() => resolve({ ok: false }), RELAY_ANSWER_MS);
         Promise.resolve(post({ type: 'relay', id, action, value })).then((delivered) => {
           if (!delivered) resolve({ ok: false, error: 'the Player pane didn\'t take the command. Open the Background Video side bar and try again.' });
         }, () => resolve({ ok: false }));
       });
-      clearTimeout(timer);
       relayAnswers.delete(id);
       if (!answer.ok) throw new Error(answer.error || PLAYER_NOT_RUNNING);
     },
@@ -282,11 +276,14 @@ function activate(context) {
   });
   register('backgroundVideo.playUrl', (url) => handlers.open(url));
   register('backgroundVideo.togglePlay', () => pane.relay('togglePlay'));
-  register('backgroundVideo.skipForward', () => pane.relay('skip', 30));
-  register('backgroundVideo.skipBack', () => pane.relay('skip', -10));
+  register('backgroundVideo.skipForward', () => pane.relay('skip', SKIP_FORWARD_SECONDS));
+  register('backgroundVideo.skipBack', () => pane.relay('skip', -SKIP_BACK_SECONDS));
   register('backgroundVideo.nextAudioTrack', () => pane.relay('nextAudioTrack'));
   register('backgroundVideo.seek', async () => {
-    const text = await vscode.window.showInputBox({ prompt: 'Go to time (h:mm:ss, m:ss or seconds)' });
+    const text = await vscode.window.showInputBox({
+      prompt: 'Go to time (h:mm:ss, m:ss or seconds)',
+      validateInput: (value) => (parseTime(value) === undefined ? 'Enter a time such as 1:02:03, 2:03 or 123.' : undefined),
+    });
     const seconds = text === undefined ? undefined : parseTime(text);
     if (seconds !== undefined) await pane.relay('seek', seconds);
   });
@@ -329,4 +326,4 @@ function activate(context) {
   if (!context.globalState.get(REMOVED_KEY)) installAndOfferReload();
 }
 
-module.exports = { activate, deactivate() {}, installPlayer, uninstallPlayer, playRequest, withoutCredentials, createPaneProvider };
+module.exports = { activate, deactivate() {}, installPlayer, uninstallPlayer, playRequest, parseTime, createPaneProvider };

@@ -1,7 +1,6 @@
-// Run with: node --test --experimental-test-module-mocks test/
 // Runs src/pane.js in a vm with a small fake DOM: the webview host frame, the workbench page
-// (window.top) and other frames that post to the pane.
-import { before, test } from 'node:test';
+// (window.top) and other frames that post to the pane. Timers are node:test's mock timers.
+import { afterEach, before, beforeEach, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -23,6 +22,8 @@ before(async () => {
   const result = await esbuild.build({ entryPoints: [`${repoRoot}src/pane.js`], bundle: true, write: false, format: 'iife', plugins: [stubComponents] });
   paneScript = result.outputFiles[0].text;
 });
+beforeEach(() => mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1_000_000 }));
+afterEach(() => mock.timers.reset());
 
 class FakeElement {
   constructor(id) {
@@ -55,8 +56,8 @@ function loadPane() {
   const elements = new Map();
   const toExtension = [];
   const toTop = [];
-  const intervals = [];
-  const clock = { now: 1_000_000 };
+  // The pane's timers that are still due to fire, so a test can check nothing is left running.
+  const pendingTimers = new Set();
   let onMessage;
   const document = {
     activeElement: null,
@@ -70,8 +71,20 @@ function loadPane() {
   const top = { postMessage: (message, targetOrigin) => toTop.push({ message: structuredClone(message), targetOrigin }), length: 0 };
   const sandbox = {
     document,
-    Date: { now: () => clock.now },
-    setInterval: (callback, ms) => intervals.push({ callback, ms }),
+    Date,
+    setTimeout(callback, milliseconds) {
+      const timer = setTimeout(() => {
+        pendingTimers.delete(timer);
+        callback();
+      }, milliseconds);
+      pendingTimers.add(timer);
+      return timer;
+    },
+    clearTimeout(timer) {
+      pendingTimers.delete(timer);
+      clearTimeout(timer);
+    },
+    setInterval: () => assert.fail('the pane uses no interval'),
     acquireVsCodeApi: () => ({ postMessage: (message) => toExtension.push(structuredClone(message)) }),
     addEventListener(type, listener) {
       if (type === 'message') onMessage = listener;
@@ -97,12 +110,14 @@ function loadPane() {
     elements,
     toExtension,
     toTop,
+    pendingTimers,
+    hellos: () => toTop.filter((entry) => entry.message.action === 'hello').length,
     sentToPage: () => toTop.filter((entry) => entry.message.action !== 'hello'),
     fromPage: (status = {}, source = top, origin = PAGE_ORIGIN) => onMessage({ data: { source: 'background-video-page', url: '', duration: 0, ...status }, source, origin }),
     fromExtension: (message, source = host) => onMessage({ data: message, source, origin: 'https://webview.example' }),
-    advance(ms) {
-      clock.now += ms;
-      for (const { callback } of intervals) callback();
+    // A timer set while another fires waits for the next tick, so time moves in small steps.
+    advance(milliseconds) {
+      for (let step = 0; step < milliseconds; step += 100) mock.timers.tick(Math.min(100, milliseconds - step));
     },
   };
 }
@@ -174,22 +189,32 @@ test('a command the page doesn\'t answer fails back to the extension', () => {
   assert.match(answer.error, /isn't running/);
 });
 
-test('commands wait again once the page has gone silent', () => {
+test('the pane greets the page until it answers, then keeps no timer running', () => {
   const pane = loadPane();
+  pane.advance(2000);
+  assert.equal(pane.hellos(), 3);
   pane.fromPage();
-  pane.advance(6000);
-  pane.fromExtension({ type: 'relay', id: 4, action: 'close' });
-  assert.equal(pane.sentToPage().some((entry) => entry.message.action === 'close'), false);
-  pane.fromPage();
-  assert.equal(pane.sentToPage().some((entry) => entry.message.action === 'close'), true);
+  pane.advance(10000);
+  assert.equal(pane.hellos(), 3);
+  // A command that reaches the page leaves nothing waiting either.
+  pane.element('play').dispatch('click');
+  assert.deepEqual([...pane.pendingTimers], []);
 });
 
-test('every control the pane uses is in pane.html, and the test-only mirror control is gone', () => {
+test('a page that never answers is reported once the greeting gives up', () => {
+  const pane = loadPane();
+  pane.advance(7000);
+  const hellos = pane.hellos();
+  assert.match(pane.element('status').textContent, /isn't running/);
+  pane.advance(10000);
+  assert.equal(pane.hellos(), hellos);
+  assert.deepEqual([...pane.pendingTimers], []);
+});
+
+test('every control the pane uses is in pane.html', () => {
   const pane = loadPane();
   const html = fs.readFileSync(`${repoRoot}media/pane.html`, 'utf8');
   const ids = [...pane.elements.keys()];
   assert.ok(ids.length > 10);
   for (const id of ids) assert.match(html, new RegExp(`id="${id}"`), `pane.html has no #${id}`);
-  assert.doesNotMatch(html, /id="mirror"/);
-  assert.equal(pane.elements.has('mirror'), false);
 });

@@ -1,7 +1,11 @@
 import * as esbuild from 'esbuild';
-import { cpSync, mkdirSync, rmSync } from 'node:fs';
+import { cpSync, readFileSync, rmSync } from 'node:fs';
 
 rmSync('dist', { recursive: true, force: true });
+const { publisher, name } = JSON.parse(readFileSync('package.json', 'utf8'));
+
+// Both browser bundles: the side pane webview and the workbench page, which Safari runs.
+const browser = { bundle: true, platform: 'browser', target: 'safari17', minify: true };
 
 // Runs in the extension host. The webdav client is bundled, because the VSIX ships without node_modules.
 await esbuild.build({
@@ -16,28 +20,24 @@ await esbuild.build({
 
 // Runs in the side pane webview, with VS Code-styled web components (vscode-elements).
 await esbuild.build({
+  ...browser,
   entryPoints: ['src/pane.js'],
   outfile: 'dist/pane/pane.js',
-  bundle: true,
   format: 'iife',
-  platform: 'browser',
-  target: 'safari17',
-  minify: true,
 });
-mkdirSync('dist/pane', { recursive: true });
 cpSync('node_modules/@vscode/codicons/dist/codicon.css', 'dist/pane/codicon.css');
 cpSync('node_modules/@vscode/codicons/dist/codicon.ttf', 'dist/pane/codicon.ttf');
 
-// Runs in the workbench page. Splitting keeps the WebAssembly audio decoders in
-// their own chunks, so a file only downloads the decoder its audio needs.
+// Runs in the workbench page. Splitting keeps the player engine, mediabunny and each
+// WebAssembly audio decoder in their own chunks, which load only when a video needs them.
 await esbuild.build({
+  ...browser,
   entryPoints: ['src/player.js'],
   outdir: 'dist/player',
-  bundle: true,
   splitting: true,
   format: 'esm',
-  platform: 'browser',
-  target: 'safari17',
-  minify: true,
   chunkNames: '[name]-[hash]',
+  // mediabunny's decoder extensions import worker_threads only when running in Node.
+  external: ['worker_threads'],
+  define: { __EXTENSION_ID__: JSON.stringify(`${publisher}.${name}`) },
 });

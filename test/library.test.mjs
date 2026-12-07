@@ -1,4 +1,3 @@
-// Run with: node --test --experimental-test-module-mocks test/
 import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { requireFromRepo, resetState, secrets, state } from './support/fake-vscode.mjs';

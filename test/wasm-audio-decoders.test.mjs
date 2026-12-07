@@ -1,4 +1,3 @@
-// Run with: node --test --experimental-test-module-mocks test/
 import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 

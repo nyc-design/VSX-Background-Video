@@ -85,11 +85,23 @@ The editor's CSP only allows `https:` URLs from other origins.
 - FLAC and Opus with more than two channels (5.1, 7.1) are decoded in a Web Worker by [`@wasm-audio-decoders/flac`](https://github.com/eshaz/wasm-audio-decoders) and [`opus-decoder`](https://github.com/eshaz/wasm-audio-decoders), because WebCodecs in Safari decodes neither.
 - **Background Video: Remove Player from Editor** stops the video, removes the tag and the folder, and keeps them out until you open a video again.
 
+### When nothing plays
+
+With no video open, or with the video paused, the player sets no timers and requests no animation frames.
+Its listeners and observers wake only when something changes, such as a message from the pane, a resize or a theme change.
+- The page loads a small script (about 19 KB). The player engine and mediabunny load with the first video.
+- The AudioContext is made with the first video and suspended whenever nothing plays, which releases the audio device. It is never closed, because Safari would need another click to start a new one.
+- While paused, the decoders and the read-ahead wait for playback to change instead of checking on a timer.
+- See-through reacts to events only: a theme change, or a webview frame loading.
+- The pane greets the page when it loads and then waits for messages.
+  VS Code's own frame around any webview view checks focus four times a second while the view is loaded. The pane keeps its webview loaded when hidden, so Library clicks and palette commands can reach the page without opening the side bar.
+
 ## Development
 
 ```sh
 npm ci
-npx @vscode/vsce package --no-dependencies   # runs build.mjs (esbuild) through vscode:prepublish
+npm test
+npx @vscode/vsce package --no-dependencies   # runs npm run build (esbuild) through vscode:prepublish
 ```
 
 Pushing a `v*` tag builds the VSIX and attaches it to a GitHub release.

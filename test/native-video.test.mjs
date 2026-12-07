@@ -1,5 +1,4 @@
-// Run with: node --test --experimental-test-module-mocks test/
-import { afterEach, test } from 'node:test';
+import { afterEach, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 
 // A SourceBuffer that, like the browser's, throws when appendBuffer or remove is called while
@@ -212,4 +211,31 @@ test('a SourceBuffer error is reported once and releases the element', async () 
   const appended = sourceBuffer.log.length;
   await sleep(30);
   assert.equal(sourceBuffer.log.length, appended);
+});
+
+test('while paused the feed waits for the playhead instead of polling, and only playing runs the sync timer', async () => {
+  const intervals = mock.method(globalThis, 'setInterval');
+  try {
+    const { video, element, sourceBuffer } = await createVideo();
+    video.start(0);
+    await sleep(100);
+    // The feed stops AHEAD_SECONDS (20 s) past the playhead.
+    assert.ok(sourceBuffer.times.includes(20) && !sourceBuffer.times.includes(22), `appended ${sourceBuffer.times}`);
+    const appended = sourceBuffer.log.length;
+    await sleep(300);
+    assert.equal(sourceBuffer.log.length, appended);
+    assert.equal(intervals.mock.callCount(), 0);
+    // The playhead moving on wakes the feed.
+    element.currentTime = 10;
+    element.dispatchEvent(new Event('timeupdate'));
+    await sleep(50);
+    assert.ok(sourceBuffer.times.includes(30), `appended ${sourceBuffer.times}`);
+    video.play();
+    assert.equal(intervals.mock.callCount(), 1);
+    video.pause();
+    video.play();
+    assert.equal(intervals.mock.callCount(), 2);
+  } finally {
+    intervals.mock.restore();
+  }
 });

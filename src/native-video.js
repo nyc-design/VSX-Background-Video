@@ -3,7 +3,8 @@
 // packets into fragmented MP4 (no re-encoding) and Media Source Extensions takes the fragments.
 // The page's CSP (`media-src 'self'`) refuses blob: URLs, so the MediaSource is attached with
 // srcObject. Audio stays on the Web Audio path (Safari's MSE has no Opus or FLAC in MP4), and
-// the video follows the audio clock by nudging playbackRate.
+// the video follows the audio clock by nudging playbackRate. Nothing polls while paused.
+import { createWakeup, sleep } from './common.js';
 
 const AHEAD_SECONDS = 20;
 // Drift between picture and sound: under SMOOTH_DRIFT nothing changes, up to SEEK_DRIFT the
@@ -55,7 +56,9 @@ export async function createNativeVideo({ media, element, videoTrack, mimeType, 
   // ManagedMediaSource needs either an AirPlay alternative or remote playback turned off.
   element.disableRemotePlayback = true;
   const lifetime = new AbortController();
-  let syncTimer;
+  // Wakes the feed when the playhead moves (timeupdate), the browser wants data, or a seek replaces it.
+  const progress = createWakeup();
+  let syncTimer = null;
   let activeOutput;
   let restarting = false;
   function cancelOutput() {
@@ -68,6 +71,7 @@ export async function createNativeVideo({ media, element, videoTrack, mimeType, 
     lifetime.abort();
     cancelOutput();
     clearInterval(syncTimer);
+    progress.notify();
     signal.removeEventListener('abort', dispose);
     if (element.srcObject !== mediaSource) return;
     element.pause();
@@ -115,10 +119,10 @@ export async function createNativeVideo({ media, element, videoTrack, mimeType, 
   let keyTimes = [];
   // ManagedMediaSource says when the browser wants data; MediaSource always does.
   let streaming = mediaSource.streaming ?? true;
-  mediaSource.addEventListener('startstreaming', () => { streaming = true; }, options);
+  mediaSource.addEventListener('startstreaming', () => { streaming = true; progress.notify(); }, options);
   mediaSource.addEventListener('endstreaming', () => { streaming = false; }, options);
+  element.addEventListener('timeupdate', progress.notify, options);
 
-  const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
   const updated = () => (sourceBuffer.updating
     ? waitFor(sourceBuffer, 'updateend')
     : Promise.resolve());
@@ -188,7 +192,7 @@ export async function createNativeVideo({ media, element, videoTrack, mimeType, 
       while (packet && current(generation)) {
         while (current(generation) && (!streaming || packet.timestamp - element.currentTime > AHEAD_SECONDS)) {
           await mutate(generation, trimBehind);
-          await sleep(250);
+          await progress.wait();
         }
         if (!current(generation)) return;
         if (packet.type === 'key') keyTimes.push(packet.timestamp);
@@ -212,6 +216,7 @@ export async function createNativeVideo({ media, element, videoTrack, mimeType, 
     const generation = ++state.generation;
     restarting = true;
     cancelOutput();
+    progress.notify();
     try {
       await mutate(generation, () => {
         if (sourceBuffer.buffered.length) sourceBuffer.remove(0, Infinity);
@@ -241,13 +246,9 @@ export async function createNativeVideo({ media, element, videoTrack, mimeType, 
     return ranges.length > 0 && time >= ranges.start(0) && time <= state.appendedEnd + 3;
   };
 
-  // Keeps the picture on the sound: lean the rate for small drift, jump for large drift.
-  syncTimer = setInterval(() => {
-    if (restarting || lifetime.signal.aborted) return;
-    if (!clock.playing) {
-      if (!element.paused) element.pause();
-      return;
-    }
+  // Keeps the picture on the sound while the clock runs: lean the rate for small drift, jump for large drift.
+  function followClock() {
+    if (restarting || lifetime.signal.aborted || !clock.playing) return;
     if (element.paused && !element.ended) element.play().catch(() => {});
     if (element.readyState < 2 || element.seeking) return;
     const target = clock.heardTime();
@@ -269,15 +270,18 @@ export async function createNativeVideo({ media, element, videoTrack, mimeType, 
     } else if (element.playbackRate !== 1) {
       element.playbackRate = 1;
     }
-  }, SYNC_MS);
+  }
 
   return {
     play() {
       // A seek makes the decoder start again from a key frame, so resume in place when close enough.
       if (Math.abs(element.currentTime - clock.heardTime()) > SEEK_DRIFT) element.currentTime = clock.heardTime();
       element.play().catch(() => {});
+      syncTimer ??= setInterval(followClock, SYNC_MS);
     },
     pause() {
+      clearInterval(syncTimer);
+      syncTimer = null;
       element.pause();
     },
     seek(time) {
@@ -287,7 +291,8 @@ export async function createNativeVideo({ media, element, videoTrack, mimeType, 
     start(time) {
       restart(time);
     },
-    get statsLine() {
+    // The stats overlay's text since the last call.
+    takeStatsLine() {
       const quality = element.getVideoPlaybackQuality?.();
       const dropped = quality ? quality.droppedVideoFrames - state.droppedBase : 0;
       if (quality) state.droppedBase = quality.droppedVideoFrames;
