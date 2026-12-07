@@ -16,14 +16,16 @@ let media = null;
 const loadMedia = async () => (media ??= await import('mediabunny'));
 const SAVE_POSITION_MS = 5000;
 
-// Safari's WebCodecs has no decoder for these, so mediabunny's libavcodec
-// (WebAssembly) extensions load on demand, only when a file's audio needs one.
+// Safari's WebCodecs has no decoder for these, so WebAssembly decoders (mediabunny's
+// libavcodec extensions, and wasm-audio-decoders for FLAC and multichannel Opus)
+// load on demand, only when a file's audio needs one.
 const extensionDecoders = {
   ac3: () => import('@mediabunny/ac3').then((module) => module.registerAc3Decoder()),
   eac3: () => import('@mediabunny/ac3').then((module) => module.registerAc3Decoder()),
   dts: () => import('@mediabunny/dts').then((module) => module.registerDtsDecoder()),
   truehd: () => import('@mediabunny/truehd').then((module) => module.registerTrueHdDecoder()),
-  flac: () => import('./flac-decoder.js').then((module) => module.registerFlacDecoder()),
+  flac: () => import('./wasm-audio-decoders.js').then((module) => module.registerFlacDecoder()),
+  opus: () => import('./wasm-audio-decoders.js').then((module) => module.registerOpusDecoder()),
 };
 const registeredDecoders = new Set();
 
@@ -49,11 +51,20 @@ const canvas = document.createElement('canvas');
 canvas.style.cssText = 'position:fixed;pointer-events:none;display:none;object-fit:cover;';
 // alpha: false lets the compositor treat the video as opaque, which is cheaper to blend.
 const drawingContext = canvas.getContext('2d', { alpha: false });
-const videoElement = document.createElement('video');
+let videoElement = document.createElement('video');
 videoElement.style.cssText = canvas.style.cssText;
 // Exactly one of the two shows the picture, depending on the open file (player.usesCanvas).
 const surfaces = [canvas, videoElement];
 const activeSurface = () => (player && !player.usesCanvas ? videoElement : canvas);
+// Each native player gets a fresh <video>. Safari can leave a reused element black after its
+// MediaSource is replaced, e.g. going from an H.264 film to an HEVC one, while the sound plays on.
+function replaceVideoElement() {
+  const fresh = document.createElement('video');
+  fresh.style.cssText = videoElement.style.cssText;
+  videoElement.replaceWith(fresh);
+  videoElement = fresh;
+  surfaces[1] = fresh;
+}
 const label = document.createElement('div');
 label.style.cssText = 'position:fixed;pointer-events:none;z-index:99999;display:none;padding:4px 8px;border-radius:4px;'
   + 'font:12px system-ui,sans-serif;color:#fff;background:rgba(0,0,0,.6);transition:opacity .4s;';
@@ -704,6 +715,7 @@ async function createPlayer(input, videoTrack, audioTracks, nativeType) {
   const time = () => (playback.playing ? audioContext.currentTime - playback.startTime + playback.timeAtStart : playback.timeAtStart);
   // The media time on screen at a performance.now() moment, following the audio being heard.
   const mediaTimeAt = (performanceNow) => (playback.playing ? contextTimeAt(performanceNow) - playback.startTime + playback.timeAtStart : playback.timeAtStart);
+  if (nativeType) replaceVideoElement();
   const native = nativeType && await createNativeVideo({
     media,
     element: videoElement,
