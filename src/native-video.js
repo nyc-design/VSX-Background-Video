@@ -47,33 +47,93 @@ export async function nativeMimeType(videoTrack) {
 }
 
 // clock.heardTime() is the media time of the sound being heard, clock.playing whether it runs.
-export async function createNativeVideo({ media, element, videoTrack, mimeType, duration, clock, onError }) {
+export async function createNativeVideo({ media, element, videoTrack, mimeType, duration, clock, onError, signal }) {
   const { AppendOnlyStreamTarget, EncodedPacketSink, EncodedVideoPacketSource, Mp4OutputFormat, Output } = media;
   const mediaSource = new MediaSourceClass();
   element.muted = true;
   element.playsInline = true;
   // ManagedMediaSource needs either an AirPlay alternative or remote playback turned off.
   element.disableRemotePlayback = true;
-  const opened = new Promise((resolve) => mediaSource.addEventListener('sourceopen', resolve, { once: true }));
-  element.srcObject = mediaSource;
-  await opened;
-  mediaSource.duration = duration;
-  const sourceBuffer = mediaSource.addSourceBuffer(mimeType);
-  const packetSink = new EncodedPacketSink(videoTrack);
-  const decoderConfig = await videoTrack.getDecoderConfig();
+  const lifetime = new AbortController();
+  let syncTimer;
+  let activeOutput;
+  let restarting = false;
+  function cancelOutput() {
+    const output = activeOutput;
+    activeOutput = null;
+    output?.cancel().catch(() => {});
+  }
+  function dispose() {
+    if (lifetime.signal.aborted) return;
+    lifetime.abort();
+    cancelOutput();
+    clearInterval(syncTimer);
+    signal.removeEventListener('abort', dispose);
+    if (element.srcObject !== mediaSource) return;
+    element.pause();
+    element.srcObject = null;
+    element.load();
+  }
+  function fail(error) {
+    if (lifetime.signal.aborted) return;
+    dispose();
+    onError(error);
+  }
+  function waitFor(target, type) {
+    return new Promise((resolve, reject) => {
+      const aborted = () => reject(lifetime.signal.reason);
+      lifetime.signal.addEventListener('abort', aborted, { once: true });
+      target.addEventListener(type, () => {
+        lifetime.signal.removeEventListener('abort', aborted);
+        resolve();
+      }, { once: true, signal: lifetime.signal });
+    });
+  }
+  signal.throwIfAborted();
+  signal.addEventListener('abort', dispose, { once: true });
+  const options = { signal: lifetime.signal };
+  let sourceBuffer, packetSink, decoderConfig;
+  try {
+    element.addEventListener('error', () => fail(new Error(element.error?.message || 'Video element failed')), options);
+    mediaSource.addEventListener('sourceclose', () => fail(new Error('Video source closed')), options);
+    element.srcObject = mediaSource;
+    if (mediaSource.readyState !== 'open') await waitFor(mediaSource, 'sourceopen');
+    lifetime.signal.throwIfAborted();
+    mediaSource.duration = duration;
+    sourceBuffer = mediaSource.addSourceBuffer(mimeType);
+    sourceBuffer.addEventListener('error', () => fail(new Error('Video buffer failed')), options);
+    packetSink = new EncodedPacketSink(videoTrack);
+    decoderConfig = await videoTrack.getDecoderConfig();
+    lifetime.signal.throwIfAborted();
+  } catch (error) {
+    dispose();
+    throw error;
+  }
 
-  const state = { generation: 0, disposed: false, appendedEnd: 0, drift: 0, seeks: 0, droppedBase: 0 };
+  const state = { generation: 0, appendedEnd: 0, drift: 0, seeks: 0, droppedBase: 0 };
   // Timestamps of the key frames the current feed has appended, oldest first.
   let keyTimes = [];
   // ManagedMediaSource says when the browser wants data; MediaSource always does.
   let streaming = mediaSource.streaming ?? true;
-  mediaSource.addEventListener('startstreaming', () => { streaming = true; });
-  mediaSource.addEventListener('endstreaming', () => { streaming = false; });
+  mediaSource.addEventListener('startstreaming', () => { streaming = true; }, options);
+  mediaSource.addEventListener('endstreaming', () => { streaming = false; }, options);
 
   const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
   const updated = () => (sourceBuffer.updating
-    ? new Promise((resolve) => sourceBuffer.addEventListener('updateend', resolve, { once: true }))
+    ? waitFor(sourceBuffer, 'updateend')
     : Promise.resolve());
+  const current = (generation) => !lifetime.signal.aborted && generation === state.generation;
+  // An append or removal owns the buffer through updateend. A newer seek skips queued older work.
+  let mutations = Promise.resolve();
+  function mutate(generation, operation) {
+    const next = mutations.then(async () => {
+      if (!current(generation)) return;
+      operation();
+      await updated();
+    });
+    mutations = next.catch(() => {});
+    return next;
+  }
   const bufferedEnd = () => {
     const ranges = sourceBuffer.buffered;
     for (let index = 0; index < ranges.length; index += 1) {
@@ -83,16 +143,14 @@ export async function createNativeVideo({ media, element, videoTrack, mimeType, 
   };
 
   // Appends one chunk, first freeing what was played long ago when the browser is out of room.
-  async function append(data) {
-    for (let attempt = 0; ; attempt += 1) {
-      await updated();
+  async function append(generation, data) {
+    for (let attempt = 0; current(generation); attempt += 1) {
       try {
-        sourceBuffer.appendBuffer(data);
-        await updated();
+        await mutate(generation, () => sourceBuffer.appendBuffer(data));
         return;
       } catch (error) {
         if (error.name !== 'QuotaExceededError' || attempt > 20) throw error;
-        await trimBehind();
+        await mutate(generation, trimBehind);
         await sleep(500);
       }
     }
@@ -101,15 +159,13 @@ export async function createNativeVideo({ media, element, videoTrack, mimeType, 
   // Removing a frame also removes every frame decoded after it up to the next key frame, so a cut
   // inside a group of pictures can take the playhead's group with it (Suzume's run up to 10 s).
   // The cut is at key frame A whose next key frame B is already played: anything dragged along ends at B.
-  async function trimBehind() {
+  function trimBehind() {
     const playedKey = keyTimes.findLastIndex((time) => time <= element.currentTime);
     if (playedKey < 1) return;
     const cut = keyTimes[playedKey - 1];
     keyTimes = keyTimes.slice(playedKey - 1);
     if (sourceBuffer.buffered.length && sourceBuffer.buffered.start(0) < cut) {
-      await updated();
       sourceBuffer.remove(0, cut);
-      await updated();
     }
   }
 
@@ -117,49 +173,58 @@ export async function createNativeVideo({ media, element, videoTrack, mimeType, 
   async function feed(generation, start) {
     let output = null;
     try {
-      let packet = (await packetSink.getKeyPacket(start)) ?? (await packetSink.getFirstPacket());
-      const current = () => generation === state.generation && !state.disposed;
+      let packet = await packetSink.getKeyPacket(start);
+      if (!current(generation)) return;
+      packet ??= await packetSink.getFirstPacket();
+      if (!current(generation)) return;
       // The init segment and each fragment arrive here in order, and go to the SourceBuffer as they come.
-      const writable = new WritableStream({ write: (chunk) => (current() ? append(chunk) : undefined) });
+      const writable = new WritableStream({ write: (chunk) => append(generation, chunk) });
       output = new Output({ format: new Mp4OutputFormat({ fastStart: 'fragmented', minimumFragmentDuration: 1 }), target: new AppendOnlyStreamTarget(writable) });
+      activeOutput = output;
       const source = new EncodedVideoPacketSource(videoTrack.codec);
       output.addVideoTrack(source);
       await output.start();
       let first = true;
-      keyTimes = [];
-      while (packet && current()) {
-        while (current() && (!streaming || packet.timestamp - element.currentTime > AHEAD_SECONDS)) {
-          await trimBehind();
+      while (packet && current(generation)) {
+        while (current(generation) && (!streaming || packet.timestamp - element.currentTime > AHEAD_SECONDS)) {
+          await mutate(generation, trimBehind);
           await sleep(250);
         }
-        if (!current()) break;
+        if (!current(generation)) return;
         if (packet.type === 'key') keyTimes.push(packet.timestamp);
         await source.add(packet, first ? { decoderConfig } : undefined);
+        if (!current(generation)) return;
         first = false;
         state.appendedEnd = packet.timestamp;
         packet = await packetSink.getNextPacket(packet);
       }
-      if (!current()) return void output.cancel();
+      if (!current(generation)) return;
       await output.finalize();
-      await updated();
-      if (current() && mediaSource.readyState === 'open') mediaSource.endOfStream();
+      if (current(generation)) activeOutput = null;
+      await mutate(generation, () => { if (mediaSource.readyState === 'open') mediaSource.endOfStream(); });
     } catch (error) {
-      if (!state.disposed && generation === state.generation) onError(error);
-      output?.cancel().catch(() => {});
+      if (current(generation)) fail(error);
     }
   }
 
   // Starts feeding from `time`, dropping what was buffered for another position.
   async function restart(time) {
     const generation = ++state.generation;
-    await updated();
-    if (sourceBuffer.buffered.length) {
-      sourceBuffer.remove(0, Infinity);
-      await updated();
+    restarting = true;
+    cancelOutput();
+    try {
+      await mutate(generation, () => {
+        if (sourceBuffer.buffered.length) sourceBuffer.remove(0, Infinity);
+      });
+      if (!current(generation)) return;
+      element.currentTime = time;
+      state.appendedEnd = time;
+      keyTimes = [];
+      restarting = false;
+      await feed(generation, time);
+    } catch (error) {
+      if (current(generation)) fail(error);
     }
-    if (generation !== state.generation) return;
-    element.currentTime = time;
-    feed(generation, time);
   }
 
   const isBuffered = (time) => {
@@ -177,8 +242,8 @@ export async function createNativeVideo({ media, element, videoTrack, mimeType, 
   };
 
   // Keeps the picture on the sound: lean the rate for small drift, jump for large drift.
-  const syncTimer = setInterval(() => {
-    if (state.disposed) return;
+  syncTimer = setInterval(() => {
+    if (restarting || lifetime.signal.aborted) return;
     if (!clock.playing) {
       if (!element.paused) element.pause();
       return;
@@ -216,7 +281,7 @@ export async function createNativeVideo({ media, element, videoTrack, mimeType, 
       element.pause();
     },
     seek(time) {
-      if (isBuffered(time)) element.currentTime = time;
+      if (!restarting && isBuffered(time)) element.currentTime = time;
       else restart(time);
     },
     start(time) {
@@ -231,14 +296,6 @@ export async function createNativeVideo({ media, element, videoTrack, mimeType, 
       state.seeks = 0;
       return line;
     },
-    dispose() {
-      state.disposed = true;
-      state.generation += 1;
-      clearInterval(syncTimer);
-      element.pause();
-      element.removeAttribute('src');
-      element.srcObject = null;
-      element.load();
-    },
+    dispose,
   };
 }

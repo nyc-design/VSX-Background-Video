@@ -15,6 +15,12 @@ const vscode = acquireVsCodeApi();
 const element = (id) => document.getElementById(id);
 const PANE = 'background-video-pane';
 const PAGE = 'background-video-page';
+// How long a command waits for the page to answer before the pane gives up on it.
+const PAGE_WAIT_MS = 6000;
+// The page sends status at least every 2 s, so a longer silence means its player stopped.
+const PAGE_SILENT_MS = 5000;
+const OUTBOX_LIMIT = 50;
+const PLAYER_NOT_RUNNING = 'the player isn\'t running in this window. Reload the window after installing or updating the extension.';
 
 let status = null;
 let lastStatusAt = 0;
@@ -24,14 +30,54 @@ let shownUrl = null;
 let reported = '';
 let lastSettings = null;
 let displaySent = false;
+// The workbench page's origin, learned from its first status. Commands go only there.
+let pageOrigin = null;
+// Commands waiting for the page, e.g. { action: 'open', value, relayId: 3, at }.
+const outbox = [];
 
 // Writes a property only when it changes. The page sends status twice a second while playing.
 const setIfChanged = (target, key, value) => {
   if (target[key] !== value) target[key] = value;
 };
 
-const toPage = (action, value) => window.top.postMessage({ source: PANE, action, value }, '*');
 const toExtension = (message) => vscode.postMessage(message);
+const pageAnswering = () => pageOrigin !== null && Date.now() - lastStatusAt < PAGE_SILENT_MS;
+
+// Tells the extension whether a command it relayed (relayId) reached the page.
+function answerRelay(item, ok) {
+  if (item.relayId !== undefined) toExtension({ type: 'relayed', id: item.relayId, ok, error: ok ? undefined : PLAYER_NOT_RUNNING });
+}
+
+// Commands wait until the page has answered and then go only to its origin, never '*',
+// because open carries the Library's Basic auth header.
+function flushOutbox() {
+  if (!pageAnswering()) return;
+  for (const item of outbox.splice(0)) {
+    window.top.postMessage({ source: PANE, action: item.action, value: item.value }, pageOrigin);
+    answerRelay(item, true);
+  }
+}
+function toPage(action, value, relayId) {
+  outbox.push({ action, value, relayId, at: Date.now() });
+  if (outbox.length > OUTBOX_LIMIT) answerRelay(outbox.shift(), false);
+  flushOutbox();
+}
+function expireOutbox() {
+  while (outbox.length && Date.now() - outbox[0].at > PAGE_WAIT_MS) answerRelay(outbox.shift(), false);
+}
+// The hello carries nothing, so it can go before the page's origin is known.
+const sayHello = () => window.top.postMessage({ source: PANE, action: 'hello' }, '*');
+
+// The extension's messages come from the webview host frame, this frame's real parent. VS Code
+// sets window.parent to window here, so the host is recognised by having this frame as a child.
+function isHostFrame(source) {
+  try {
+    for (let index = 0; index < source.length; index += 1) if (source[index] === window) return true;
+  } catch {
+    // Not a window.
+  }
+  return false;
+}
 
 const formatTime = (seconds) => {
   const whole = Math.max(0, Math.floor(seconds || 0));
@@ -85,8 +131,9 @@ const openTypedUrl = () => {
   const url = element('url').value.trim();
   if (url) toExtension({ type: 'open', url });
 };
+// The text field submits the form on Enter itself, so Enter has no handler of its own here;
+// a second one opened every typed URL twice.
 element('open-form').addEventListener('submit', (event) => { event.preventDefault(); openTypedUrl(); });
-element('url').addEventListener('keydown', (event) => { if (event.key === 'Enter') openTypedUrl(); });
 element('open').addEventListener('click', openTypedUrl);
 element('close').addEventListener('click', () => toPage('close'));
 
@@ -221,17 +268,25 @@ function renderStatus(next) {
 
 window.addEventListener('message', (event) => {
   const message = event.data;
-  if (message?.source === PAGE) renderStatus(message);
-  else if (message?.type === 'settings') renderSettings(message.settings);
-  // This window's commands from the extension (Library clicks, palette commands), passed on to the page.
-  else if (message?.type === 'relay') toPage(message.action, message.value);
+  if (message?.source === PAGE) {
+    // Any frame can post here, so status counts only from the workbench page itself.
+    if (event.source !== window.top) return;
+    pageOrigin = event.origin;
+    renderStatus(message);
+    flushOutbox();
+  } else if (isHostFrame(event.source)) {
+    if (message?.type === 'settings') renderSettings(message.settings);
+    // This window's commands from the extension (Library clicks, palette commands), passed on to the page.
+    else if (message?.type === 'relay') toPage(message.action, message.value, message.id);
+  }
 });
 
 // The page forgets a pane it hasn't heard from in a few seconds, so keep saying hello.
-toPage('hello');
+sayHello();
+setInterval(expireOutbox, 500);
 setInterval(() => {
-  toPage('hello');
-  if (Date.now() - lastStatusAt > 5000) {
+  sayHello();
+  if (Date.now() - lastStatusAt > PAGE_SILENT_MS) {
     element('status').className = 'status';
     element('status').textContent = 'The player isn\'t running in this window. Reload the window after installing or updating the extension.';
   }

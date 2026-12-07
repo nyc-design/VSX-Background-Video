@@ -7,6 +7,45 @@ const VIDEO_FILE = /\.(mkv|mp4|m4v|mov|webm)$/i;
 const settings = () => vscode.workspace.getConfiguration('backgroundVideo');
 const secretKey = (source) => `webdav:${source.username ?? ''}@${source.url}`;
 
+// The source whose folder holds url: same scheme, host and port, and a path under the
+// source's path at a segment boundary. A plain prefix test would also match
+// https://dav.example.com.evil.net/ for the source https://dav.example.com and send it the password.
+function sourceFor(sources, url) {
+  let target;
+  try {
+    target = new URL(url);
+  } catch {
+    return undefined;
+  }
+  let best;
+  for (const source of sources) {
+    let base;
+    try {
+      base = new URL(source.url);
+    } catch {
+      continue;
+    }
+    const folder = base.pathname.endsWith('/') ? base.pathname : `${base.pathname}/`;
+    const inside = target.pathname === base.pathname || target.pathname.startsWith(folder);
+    if (target.origin === base.origin && inside && (!best || folder.length > best.folder.length)) best = { source, folder };
+  }
+  return best?.source;
+}
+
+// undefined when url can be a WebDAV source, otherwise why not. The user name and
+// password are asked for separately, so they go to secret storage rather than settings.
+function sourceUrlProblem(url) {
+  let parsed;
+  try {
+    parsed = new URL(url.trim());
+  } catch {
+    return 'Enter an http(s) URL';
+  }
+  if (!/^https?:$/.test(parsed.protocol)) return 'Enter an http(s) URL';
+  if (parsed.username || parsed.password) return 'Leave the user name and password out of the URL; the next steps ask for them';
+  return undefined;
+}
+
 // Joins a source URL and a WebDAV path, encoding each path segment.
 function fileUrl(source, filename) {
   const base = source.url.endsWith('/') ? source.url : `${source.url}/`;
@@ -30,19 +69,19 @@ class Library {
   }
 
   async credentials(source) {
-    const password = (await this.context.secrets.get(secretKey(source))) ?? '';
-    return source.username ? { username: source.username, password } : null;
+    if (!source.username) return null;
+    return { username: source.username, password: (await this.context.secrets.get(secretKey(source))) ?? '' };
   }
 
   // The Basic auth header the player needs for a URL under one of the sources, or ''.
   async authorizationFor(url) {
-    const source = this.sources().find((candidate) => url.startsWith(candidate.url));
+    const source = sourceFor(this.sources(), url);
     const credentials = source && (await this.credentials(source));
     return credentials ? `Basic ${Buffer.from(`${credentials.username}:${credentials.password}`).toString('base64')}` : '';
   }
 
-  async client(source) {
-    return createClient(source.url, (await this.credentials(source)) ?? {});
+  async client(source, credentials) {
+    return createClient(source.url, (credentials ?? (await this.credentials(source))) ?? {});
   }
 
   getTreeItem(node) {
@@ -97,7 +136,7 @@ class Library {
       title: 'Add WebDAV Source (1/3)',
       prompt: 'WebDAV URL, for example https://dav.example.com/media/',
       ignoreFocusOut: true,
-      validateInput: (value) => (/^https?:\/\/[^/]+/.test(value.trim()) ? undefined : 'Enter an http(s) URL'),
+      validateInput: sourceUrlProblem,
     });
     if (!url) return;
     const username = await vscode.window.showInputBox({ title: 'Add WebDAV Source (2/3)', prompt: 'Username (leave empty if none)', ignoreFocusOut: true });
@@ -108,14 +147,24 @@ class Library {
       if (password === undefined) return;
     }
     const source = { name: new URL(url.trim()).host, url: url.trim(), username: username || undefined };
-    if (password) await this.context.secrets.store(secretKey(source), password);
+    // The new password is tried from memory and stored only once the source is kept, so a
+    // wrong password the user backs out of doesn't replace the working one already saved.
+    const credentials = source.username ? { username: source.username, password } : null;
     try {
-      await (await this.client(source)).getDirectoryContents('/');
+      await (await this.client(source, credentials ?? {})).getDirectoryContents('/');
     } catch (error) {
       const choice = await vscode.window.showWarningMessage(`Couldn't list ${source.url}: ${error.message}`, 'Add Anyway');
       if (choice !== 'Add Anyway') return;
     }
+    // Settings go first: VS Code refuses the write while settings.json has a syntax error,
+    // and then the saved password must stay the one the saved source uses.
+    const replaced = this.sources().filter((existing) => existing.url === source.url);
     await settings().update('webdavSources', [...this.sources().filter((existing) => existing.url !== source.url), source], vscode.ConfigurationTarget.Global);
+    if (password) await this.context.secrets.store(secretKey(source), password);
+    else await this.context.secrets.delete(secretKey(source));
+    for (const old of replaced) {
+      if (secretKey(old) !== secretKey(source)) await this.context.secrets.delete(secretKey(old));
+    }
     this.refresh();
   }
 
@@ -128,4 +177,4 @@ class Library {
   }
 }
 
-module.exports = { Library };
+module.exports = { Library, sourceFor, sourceUrlProblem };

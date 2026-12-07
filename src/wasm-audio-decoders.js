@@ -19,7 +19,18 @@ function opusLayout(description) {
 
 class WasmAudioDecoder extends CustomAudioDecoder {
   async decode(packet) {
-    const { channelData, samplesDecoded, sampleRate } = await this.decoder.decodeFrames([packet.data]);
+    const decoder = this.decoder;
+    if (!decoder) return;
+    let decoded;
+    try {
+      decoded = await decoder.decodeFrames([packet.data]);
+    } catch (error) {
+      // A worker freed by close() rejects the decodes still queued on it; those belong to no one now.
+      if (decoder !== this.decoder) return;
+      throw error;
+    }
+    if (decoder !== this.decoder) return;
+    const { channelData, samplesDecoded, sampleRate } = decoded;
     if (!samplesDecoded) return;
     const order = this.order ?? channelData.map((_, index) => index);
     const planar = new Float32Array(samplesDecoded * order.length);
@@ -29,8 +40,25 @@ class WasmAudioDecoder extends CustomAudioDecoder {
 
   async flush() {}
 
+  async startWorker(decoder) {
+    this.decoder = decoder;
+    try {
+      await decoder.ready;
+    } catch (error) {
+      await this.close();
+      throw error;
+    }
+  }
+
+  // close() hands mediabunny the worker's free() promise, so the worker is gone before close resolves.
   close() {
-    this.decoder?.free();
+    if (this.decoder) {
+      const decoder = this.decoder;
+      this.decoder = null;
+      // A failed free() is reported nowhere, because no playback owns this worker any more.
+      this.closing = decoder.free().catch(() => decoder.terminate?.());
+    }
+    return this.closing;
   }
 }
 
@@ -40,8 +68,7 @@ class FlacDecoder extends WasmAudioDecoder {
   }
 
   async init() {
-    this.decoder = new FLACDecoderWebWorker();
-    await this.decoder.ready;
+    await this.startWorker(new FLACDecoderWebWorker());
   }
 }
 
@@ -54,8 +81,7 @@ class MultichannelOpusDecoder extends WasmAudioDecoder {
   async init() {
     const { channels, ...layout } = opusLayout(this.config.description);
     this.order = OPUS_TO_WEB_AUDIO[channels];
-    this.decoder = new OpusDecoderWebWorker({ channels, ...layout, preSkip: 0 });
-    await this.decoder.ready;
+    await this.startWorker(new OpusDecoderWebWorker({ channels, ...layout, preSkip: 0 }));
   }
 }
 

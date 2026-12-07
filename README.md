@@ -68,8 +68,8 @@ The editor's CSP only allows `https:` URLs from other origins.
   It also adds a `<script>` tag to `workbench.html`, which the page's `script-src 'self'` CSP allows.
   An editor update restores `workbench.html`, and the next activation adds the tag again.
 - The player uses [mediabunny](https://mediabunny.dev) to read the file with HTTP range requests.
-  In Safari, mediabunny remuxes the video track (H.264 or HEVC, no re-encoding) into fragmented MP4 for a muted `<video>` through Media Source Extensions, so the hardware decoder and the compositor pace the frames.
-  The page's CSP blocks `blob:` media URLs, so the MediaSource is attached with `srcObject`, which Safari supports. Chromium doesn't, so there the frames are decoded with WebCodecs and drawn to a canvas.
+  The video is decoded with WebCodecs and drawn to a canvas whenever the browser can decode it. In Safari's native window fullscreen, a playing `<video>` makes macOS pace the whole window to the film, so scrolling the editor stutters; a canvas doesn't.
+  When WebCodecs can't decode the video, mediabunny remuxes it (H.264 or HEVC, no re-encoding) into fragmented MP4 for a muted `<video>` through Media Source Extensions. The page's CSP blocks `blob:` media URLs, so the MediaSource is attached with `srcObject`.
   Audio always plays through Web Audio, and the picture follows it by adjusting the video's playback rate a few percent.
   Decoded audio is scheduled back to back rather than at each frame's container timestamp. Some MKVs pack several Opus frames into one block without a duration, and mediabunny then gives them all the block's timestamp; scheduled by timestamp they would overlap and leave gaps.
   Audio formats that WebCodecs can't decode use mediabunny's WebAssembly decoders, which load only when a file needs one.
@@ -81,9 +81,8 @@ The editor's CSP only allows `https:` URLs from other origins.
   code-server doesn't reload a `settings.json` edited outside the editor, so a hand edit applies after a reload.
 - The `<video>` path buffers 20 seconds ahead. It removes played video only up to a key frame whose group has fully played, because Media Source Extensions also removes every frame that depends on a removed one. A time-based cut in a film with 10-second groups would remove the group being shown. The canvas path reads up to 30 seconds (at most 96 MB) ahead over two parallel range requests and decodes a few frames ahead, into a canvas no larger than the screen.
   **Show playback stats** overlays the path in use, how far ahead it has buffered, dropped frames, and (for `<video>`) how far the picture is from the sound.
-- While the page scrolls, the `<video>` is hidden behind a still copy of its current frame, and shows again 0.4 s after scrolling stops. Every new video frame makes macOS redraw the whole window; on a MacBook in Safari, scrolling over a playing film used twice the GPU of scrolling over a paused one and missed screen refreshes. The hidden `<video>` keeps playing, so it is still in sync with the sound.
 - FLAC and Opus with more than two channels (5.1, 7.1) are decoded in a Web Worker by [`@wasm-audio-decoders/flac`](https://github.com/eshaz/wasm-audio-decoders) and [`opus-decoder`](https://github.com/eshaz/wasm-audio-decoders), because WebCodecs in Safari decodes neither.
-- **Background Video: Remove Player from Editor** removes the tag and the folder.
+- **Background Video: Remove Player from Editor** stops the video, removes the tag and the folder, and keeps them out until you open a video again.
 
 ## Development
 
