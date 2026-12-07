@@ -81,6 +81,8 @@ const FIXED_BACKGROUNDS = [
   '.monaco-workbench .split-view-view',
   '.monaco-workbench .editor-group-container',
   '.monaco-workbench .editor-container',
+  '.monaco-workbench .part.editor .title',
+  '.monaco-workbench .minimap',
   '.monaco-workbench .monaco-editor',
   '.monaco-workbench .monaco-editor .margin',
   '.monaco-workbench .monaco-editor-background',
@@ -89,7 +91,8 @@ const FIXED_BACKGROUNDS = [
 ];
 const seeThroughCss = `.monaco-workbench {--modern-ui-shell-background: transparent !important;${Object.entries(SEE_THROUGH_COLORS)
   .map(([key, value]) => `--vscode-${key.replace('.', '-')}: ${value} !important;`).join('')}}
-${FIXED_BACKGROUNDS.join(',\n')} { background-color: transparent !important; }`;
+${FIXED_BACKGROUNDS.join(',\n')} { background-color: transparent !important; }
+.monaco-workbench .minimap canvas { mix-blend-mode: lighten; }`;
 const seeThroughStyle = document.createElement('style');
 document.head.append(seeThroughStyle);
 
@@ -158,15 +161,17 @@ async function ensureDecoder(track) {
 }
 
 // fetch() can't take credentials in the URL, so https://user:password@host/path becomes a Basic header.
-function sourceFor(url) {
+// Library files get theirs from state.json instead, because the extension keeps the password out of settings.
+function sourceFor(url, authorization) {
   const parsed = new URL(url);
-  if (!parsed.username) return new UrlSource(url);
-  const authorization = `Basic ${btoa(`${decodeURIComponent(parsed.username)}:${decodeURIComponent(parsed.password)}`)}`;
-  parsed.username = parsed.password = '';
-  return new UrlSource(parsed.href, { requestInit: { headers: { Authorization: authorization } } });
+  if (parsed.username) {
+    authorization = `Basic ${btoa(`${decodeURIComponent(parsed.username)}:${decodeURIComponent(parsed.password)}`)}`;
+    parsed.username = parsed.password = '';
+  }
+  return new UrlSource(parsed.href, authorization ? { requestInit: { headers: { Authorization: authorization } } } : undefined);
 }
 
-async function open(url) {
+async function open(url, authorization) {
   player?.dispose();
   player = null;
   error = '';
@@ -176,7 +181,7 @@ async function open(url) {
   loading = true;
   sendStatus();
   try {
-    const input = new Input({ formats: ALL_FORMATS, source: sourceFor(url) });
+    const input = new Input({ formats: ALL_FORMATS, source: sourceFor(url, authorization) });
     const videoTrack = await input.getPrimaryVideoTrack();
     if (!videoTrack) throw new Error('the file has no video track');
     if (!(await videoTrack.canDecode())) throw new Error(`this browser can't decode ${videoTrack.codec ?? videoTrack.internalCodecId} video`);
@@ -238,7 +243,7 @@ async function applyState(next) {
   }
   if (next.url !== openedUrl) {
     openedUrl = next.url;
-    await open(next.url);
+    await open(next.url, next.authorization);
   }
   // The first poll only records the current command, so a reload doesn't replay an old seek.
   const commandId = next.command?.id ?? null;
@@ -296,7 +301,11 @@ window.addEventListener('message', async (event) => {
     view.paused = Boolean(value);
     syncPlayback();
   }
-  if (['skip', 'seek', 'audioTrack'].includes(action)) await runCommand(action, value);
+  if (action === 'seeThrough') {
+    view.layer = value ? 'behind' : 'over';
+    applyView();
+  }
+  if (['skip', 'seek', 'audioTrack', 'nextAudioTrack'].includes(action)) await runCommand(action, value);
   sendStatus();
 });
 
@@ -322,8 +331,10 @@ async function createPlayer(input, videoTrack, audioTracks) {
   let frameIterator = null;
   let currentFrame = null;
   let nextFrame = null;
+  // Decoded audio waiting to play, as { buffer, timestamp, node }. Pausing stops the
+  // nodes but keeps the buffers and the iterator, so resuming is instant.
   let audioIterator = null;
-  const queuedAudioNodes = new Set();
+  let audioQueue = [];
 
   const time = () => (playback.playing ? audioContext.currentTime - playback.startTime + playback.timeAtStart : playback.timeAtStart);
 
@@ -339,34 +350,53 @@ async function createPlayer(input, videoTrack, audioTracks) {
     if (currentFrame) drawingContext.drawImage(currentFrame.canvas, 0, 0);
   }
 
-  async function runAudio() {
-    const iterator = audioIterator;
+  function scheduleBuffer(entry) {
+    const startAt = playback.startTime + entry.timestamp - playback.timeAtStart;
+    const offset = Math.max(0, audioContext.currentTime - startAt);
+    if (offset >= entry.buffer.duration) return;
+    const node = audioContext.createBufferSource();
+    node.buffer = entry.buffer;
+    node.connect(gainNode);
+    node.start(Math.max(startAt, audioContext.currentTime), offset);
+    entry.node = node;
+  }
+
+  function dropPlayedAudio() {
+    const now = time();
+    audioQueue = audioQueue.filter((entry) => entry.timestamp + entry.buffer.duration > now);
+  }
+
+  async function runAudio(iterator) {
     try {
       for await (const { buffer, timestamp } of iterator) {
         if (iterator !== audioIterator || playback.disposed) return;
-        const node = audioContext.createBufferSource();
-        node.buffer = buffer;
-        node.connect(gainNode);
-        const startAt = playback.startTime + timestamp - playback.timeAtStart;
-        if (startAt >= audioContext.currentTime) node.start(startAt);
-        else node.start(audioContext.currentTime, audioContext.currentTime - startAt);
-        queuedAudioNodes.add(node);
-        node.onended = () => queuedAudioNodes.delete(node);
-        // Stay about a second ahead of the clock.
-        while (timestamp - time() >= 1 && iterator === audioIterator) {
-          await new Promise((resolve) => setTimeout(resolve, 100));
+        const entry = { buffer, timestamp, node: null };
+        audioQueue.push(entry);
+        if (playback.playing) scheduleBuffer(entry);
+        // Stay about a second ahead of the clock, and hold while paused.
+        while (iterator === audioIterator && (!playback.playing || timestamp - time() >= 1)) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
         }
+        dropPlayedAudio();
       }
     } catch (error) {
       if (!playback.disposed) console.error('background-video: audio', error);
     }
   }
 
-  function stopAudio() {
+  function silenceAudio() {
+    for (const entry of audioQueue) {
+      entry.node?.stop();
+      entry.node = null;
+    }
+  }
+
+  // A seek or a track change needs audio from a new position, so the decoded queue is dropped.
+  function resetAudio() {
     audioIterator?.return();
     audioIterator = null;
-    for (const node of queuedAudioNodes) node.stop();
-    queuedAudioNodes.clear();
+    silenceAudio();
+    audioQueue = [];
   }
 
   async function renderFrame() {
@@ -408,18 +438,23 @@ async function createPlayer(input, videoTrack, audioTracks) {
     play() {
       playback.startTime = audioContext.currentTime;
       playback.playing = true;
-      if (audioSink) {
+      if (!audioSink) return;
+      if (audioIterator) {
+        dropPlayedAudio();
+        for (const entry of audioQueue) scheduleBuffer(entry);
+      } else {
         audioIterator = audioSink.buffers(playback.timeAtStart);
-        runAudio();
+        runAudio(audioIterator);
       }
     },
     pause() {
       playback.timeAtStart = time();
       playback.playing = false;
-      stopAudio();
+      silenceAudio();
     },
     async seekTo(seconds) {
       if (playback.playing) api.pause();
+      resetAudio();
       playback.timeAtStart = Math.min(Math.max(0, seconds), duration);
       playback.ended = false;
       await seekFrames();
@@ -435,6 +470,7 @@ async function createPlayer(input, videoTrack, audioTracks) {
       if (!audioTracks.length) return 'No playable audio track';
       const wasPlaying = playback.playing;
       if (wasPlaying) api.pause();
+      resetAudio();
       audioIndex = ((index % audioTracks.length) + audioTracks.length) % audioTracks.length;
       audioSink = new AudioBufferSink(audioTracks[audioIndex]);
       if (wasPlaying) api.play();
@@ -443,6 +479,7 @@ async function createPlayer(input, videoTrack, audioTracks) {
     dispose() {
       playback.disposed = true;
       api.pause();
+      resetAudio();
       frameIterator?.return();
       input.dispose?.();
     },

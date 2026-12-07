@@ -1,6 +1,7 @@
 const vscode = require('vscode');
 const fs = require('node:fs');
 const path = require('node:path');
+const { Library } = require('./library');
 
 const BLOCK_START = '<!-- background-video-start -->';
 const BLOCK_END = '<!-- background-video-end -->';
@@ -59,35 +60,34 @@ function parseTime(text) {
 
 const PERSISTED_KEYS = ['opacity', 'volume', 'fit', 'area', 'seeThrough'];
 
-// The pane's controls talk to the player in the page directly (see media/pane.js).
-// This provider only loads the pane and saves what it changes into the settings.
-function createPaneProvider(context, settings, setPaused) {
+// The Player view. Its controls talk to the player in the page directly with
+// postMessage (see src/pane.js). The extension saves what should persist, and
+// relays keyboard commands through the pane because that is faster than state.json.
+function createPaneProvider(context, settings, handlers) {
   let view = null;
+  const post = (message) => view?.webview.postMessage(message);
   const postSettings = () => {
-    if (!view) return;
     const config = settings();
-    view.webview.postMessage({ type: 'settings', settings: Object.fromEntries(['url', ...PERSISTED_KEYS].map((key) => [key, config.get(key)])) });
+    post({ type: 'settings', settings: Object.fromEntries(['url', ...PERSISTED_KEYS].map((key) => [key, config.get(key)])) });
   };
-  const provider = {
+  return {
     resolveWebviewView(webviewView) {
       view = webviewView;
       const { webview } = webviewView;
-      const media = vscode.Uri.joinPath(context.extensionUri, 'media');
-      webview.options = { enableScripts: true, localResourceRoots: [media] };
-      const script = webview.asWebviewUri(vscode.Uri.joinPath(media, 'pane.js'));
-      const style = webview.asWebviewUri(vscode.Uri.joinPath(media, 'pane.css'));
+      const paneDir = vscode.Uri.joinPath(context.extensionUri, 'dist', 'pane');
+      const mediaDir = vscode.Uri.joinPath(context.extensionUri, 'media');
+      webview.options = { enableScripts: true, localResourceRoots: [paneDir, mediaDir] };
+      const asset = (directory, name) => webview.asWebviewUri(vscode.Uri.joinPath(directory, name)).toString();
       webview.html = fs.readFileSync(path.join(context.extensionPath, 'media', 'pane.html'), 'utf8')
         .replaceAll('{{cspSource}}', webview.cspSource)
-        .replace('{{script}}', script.toString())
-        .replace('{{style}}', style.toString());
+        .replace('{{codicons}}', asset(paneDir, 'codicon.css'))
+        .replace('{{style}}', asset(mediaDir, 'pane.css'))
+        .replace('{{script}}', asset(paneDir, 'pane.js'));
       webview.onDidReceiveMessage(async (message) => {
         if (message.type === 'ready') postSettings();
-        if (message.type === 'open') {
-          await context.globalState.update('paused', false);
-          await settings().update('url', String(message.url).trim(), vscode.ConfigurationTarget.Global);
-        }
-        if (message.type === 'close') await settings().update('url', '', vscode.ConfigurationTarget.Global);
-        if (message.type === 'paused') await setPaused(Boolean(message.value));
+        if (message.type === 'open') await handlers.open(String(message.url));
+        if (message.type === 'close') await handlers.open('');
+        if (message.type === 'paused') await handlers.setPaused(Boolean(message.value), { relay: false });
         if (message.type === 'setting' && PERSISTED_KEYS.includes(message.key)) {
           await settings().update(message.key, message.value, vscode.ConfigurationTarget.Global);
         }
@@ -95,24 +95,30 @@ function createPaneProvider(context, settings, setPaused) {
       webviewView.onDidDispose(() => { view = null; });
     },
     postSettings,
+    // Returns false when the pane isn't loaded, so the caller knows only state.json will carry the change.
+    relay(action, value) {
+      if (!view) return false;
+      post({ type: 'relay', action, value });
+      return true;
+    },
   };
-  return provider;
 }
 
 function activate(context) {
   const settings = () => vscode.workspace.getConfiguration('backgroundVideo');
+  const library = new Library(context);
   let pendingCommand = null;
 
-  // The page polls state.json, so playback state and one-shot commands (seek, skip)
-  // reach it without a reload. Each command has a new id so the page runs it once.
-  const writeState = () => {
+  // The page polls state.json, so the player follows settings and commands even when
+  // the pane isn't open. Each command has a new id so the page runs it once.
+  const writeState = async () => {
     const config = settings();
     const url = config.get('url', '');
-    const seeThrough = Boolean(url) && config.get('seeThrough', true);
     const state = {
       url,
+      authorization: url ? await library.authorizationFor(url) : '',
       area: config.get('area', 'fullscreen'),
-      layer: seeThrough ? 'behind' : 'over',
+      layer: config.get('seeThrough', true) ? 'behind' : 'over',
       opacity: config.get('opacity', 0.4),
       fit: config.get('fit', 'cover'),
       volume: config.get('volume', 1),
@@ -129,6 +135,7 @@ function activate(context) {
 
   const sendCommand = (type, value) => {
     pendingCommand = { id: Date.now(), type, value };
+    pane.relay(type, value);
     writeState();
   };
 
@@ -142,15 +149,22 @@ function activate(context) {
     statusBar.show();
   };
 
-  const setPaused = async (paused) => {
-    await context.globalState.update('paused', paused);
-    writeState();
+  const handlers = {
+    async setPaused(paused, { relay = true } = {}) {
+      if (relay) pane.relay('paused', paused);
+      await context.globalState.update('paused', paused);
+      await writeState();
+    },
+    async open(url) {
+      await context.globalState.update('paused', false);
+      await settings().update('url', url.trim(), vscode.ConfigurationTarget.Global);
+    },
   };
-
-  const pane = createPaneProvider(context, settings, setPaused);
-  context.subscriptions.push(vscode.window.registerWebviewViewProvider('backgroundVideo.pane', pane, {
-    webviewOptions: { retainContextWhenHidden: true },
-  }));
+  const pane = createPaneProvider(context, settings, handlers);
+  context.subscriptions.push(
+    vscode.window.registerWebviewViewProvider('backgroundVideo.pane', pane, { webviewOptions: { retainContextWhenHidden: true } }),
+    vscode.window.createTreeView('backgroundVideo.library', { treeDataProvider: library, showCollapseAll: true }),
+  );
 
   const register = (id, handler) => context.subscriptions.push(vscode.commands.registerCommand(id, handler));
   register('backgroundVideo.open', async () => {
@@ -159,11 +173,10 @@ function activate(context) {
       value: settings().get('url', ''),
       ignoreFocusOut: true,
     });
-    if (url === undefined) return;
-    await context.globalState.update('paused', false);
-    await settings().update('url', url.trim(), vscode.ConfigurationTarget.Global);
+    if (url !== undefined) await handlers.open(url);
   });
-  register('backgroundVideo.togglePlay', () => setPaused(!context.globalState.get('paused', false)));
+  register('backgroundVideo.playUrl', (url) => handlers.open(url));
+  register('backgroundVideo.togglePlay', () => handlers.setPaused(!context.globalState.get('paused', false)));
   register('backgroundVideo.skipForward', () => sendCommand('skip', 30));
   register('backgroundVideo.skipBack', () => sendCommand('skip', -10));
   register('backgroundVideo.nextAudioTrack', () => sendCommand('nextAudioTrack'));
@@ -172,7 +185,10 @@ function activate(context) {
     const seconds = text === undefined ? undefined : parseTime(text);
     if (seconds !== undefined) sendCommand('seek', seconds);
   });
-  register('backgroundVideo.close', () => settings().update('url', '', vscode.ConfigurationTarget.Global));
+  register('backgroundVideo.close', () => handlers.open(''));
+  register('backgroundVideo.addSource', () => library.addSource());
+  register('backgroundVideo.removeSource', (node) => library.removeSource(node));
+  register('backgroundVideo.refreshLibrary', () => library.refresh());
   register('backgroundVideo.uninstall', async () => {
     uninstallPlayer();
     const choice = await vscode.window.showInformationMessage('Background Video was removed from the editor. Reload to finish.', 'Reload');
@@ -180,6 +196,7 @@ function activate(context) {
   });
 
   context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((event) => {
+    if (event.affectsConfiguration('backgroundVideo.webdavSources')) library.refresh();
     if (!event.affectsConfiguration('backgroundVideo')) return;
     writeState();
     pane.postSettings();

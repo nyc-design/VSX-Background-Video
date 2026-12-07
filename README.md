@@ -7,12 +7,13 @@ Audio can be AAC, Opus, AC-3, E-AC-3, DTS or TrueHD. MPEG-2 and VC-1 video don't
 
 ## Use
 
-Open the **Background Video** view in the activity bar, paste the file's URL and press **Open**.
-For Basic auth, use `https://user:password@host/path`.
+Open the **Background Video** view in the activity bar, paste the file's URL in the **Player** pane and press the play icon (or Enter).
+For Basic auth, use `https://user:password@host/path`, or add the server to the **Library**.
 The first time, the extension adds its player to the editor page and asks you to reload.
 Click or type anywhere in the editor once to start the sound, because browsers only allow audio after a user gesture in the page.
 
-The pane has play/pause, skip, a seek bar, volume, opacity, fit (cover or contain), area (full window or editor only), the audio track and **See-through UI**.
+The Player pane uses VS Code's own controls ([vscode-elements](https://vscode-elements.github.io)) and codicons, so it follows your theme.
+It has play/pause, skip, a seek bar, and collapsible **Display** (opacity, See-through UI, fit, area) and **Audio** (volume, track) sections.
 Changes apply immediately and are saved as `backgroundVideo.*` settings. The position is saved per URL in the browser, so a reload resumes where you left off.
 
 | Shortcut | Command |
@@ -22,6 +23,13 @@ Changes apply immediately and are saved as `backgroundVideo.*` settings. The pos
 | `Ctrl+Alt+,` | Back 10 seconds |
 
 The status bar button also plays and pauses. Every action is in the Command Palette under "Background Video".
+
+## Library (WebDAV)
+
+The **Library** view browses WebDAV servers. Press **+** and enter the server URL, then a username and password if it needs them.
+The password is kept in the editor's secret storage; `backgroundVideo.webdavSources` only holds the name, URL and username.
+The view lists folders and video files (`.mkv`, `.mp4`, `.m4v`, `.mov`, `.webm`), and clicking a file plays it.
+Listing runs in the extension host, so it needs no CORS. Playback runs in the browser, so it needs the same cross-origin access as any other URL (see below).
 
 ## See-through UI
 
@@ -45,8 +53,10 @@ The editor's CSP only allows `https:` URLs from other origins.
 - The player uses [mediabunny](https://mediabunny.dev) to read the file with HTTP range requests and to decode it with WebCodecs.
   It draws the frames to a canvas and plays the audio through Web Audio, so it needs no `<video>` element and no CSP change.
   Audio formats that WebCodecs can't decode use mediabunny's WebAssembly decoders, which load only when a file needs one.
-- The pane is a webview, a frame inside the editor page. It sends controls to the player with `postMessage`, and the player answers with its time, duration and tracks.
-- Settings and keyboard commands reach the page through `state.json` next to the player, which it checks twice a second.
+- The pane is a webview, a frame inside the editor page. It sends controls to the player with `postMessage`, and the player answers at once with its time, duration and tracks.
+  Keyboard shortcuts go from the extension to the pane and then to the page the same way, so they take effect without waiting for a poll.
+- Settings reach the page through `state.json` next to the player, which it checks twice a second. That is also the fallback for shortcuts before the Player pane has been opened.
+  Every window on the same editor server shares `state.json`, so windows follow each other's settings.
 - **Background Video: Remove Player from Editor** removes the tag and the folder.
 
 ## Development

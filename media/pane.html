@@ -2,48 +2,58 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src {{cspSource}}; style-src {{cspSource}};">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src {{cspSource}}; style-src {{cspSource}} 'unsafe-inline'; font-src {{cspSource}};">
+  <link rel="stylesheet" href="{{codicons}}" id="vscode-codicon-stylesheet">
   <link rel="stylesheet" href="{{style}}">
 </head>
 <body>
-  <form id="open-form" class="row">
-    <input id="url" type="text" placeholder="https://… .mkv or .mp4" spellcheck="false">
-    <button id="open" type="submit">Open</button>
+  <form id="open-form">
+    <vscode-textfield id="url" placeholder="Video URL (.mkv, .mp4)">
+      <vscode-icon slot="content-after" id="open" name="play-circle" action-icon label="Open URL" title="Open URL"></vscode-icon>
+    </vscode-textfield>
   </form>
 
-  <div class="row transport">
-    <button id="back" title="Back 10 s (Ctrl+Alt+,)">−10</button>
-    <button id="play" class="primary" title="Play/Pause (Ctrl+Alt+P)">Play</button>
-    <button id="forward" title="Forward 30 s (Ctrl+Alt+.)">+30</button>
-    <button id="close" title="Close the video">Close</button>
+  <div class="now-playing">
+    <div id="title" class="title">No video open</div>
+    <vscode-toolbar-container class="transport">
+      <vscode-toolbar-button id="back" icon="debug-step-back" label="Back 10 seconds (Ctrl+Alt+,)" title="Back 10 seconds (Ctrl+Alt+,)"></vscode-toolbar-button>
+      <vscode-toolbar-button id="play" icon="play" label="Play (Ctrl+Alt+P)" title="Play (Ctrl+Alt+P)"></vscode-toolbar-button>
+      <vscode-toolbar-button id="forward" icon="debug-step-over" label="Forward 30 seconds (Ctrl+Alt+.)" title="Forward 30 seconds (Ctrl+Alt+.)"></vscode-toolbar-button>
+      <vscode-toolbar-button id="close" icon="close" label="Close video" title="Close video"></vscode-toolbar-button>
+    </vscode-toolbar-container>
+    <input id="seek" class="slider" type="range" min="0" max="1" step="0.0005" value="0" disabled aria-label="Position">
+    <div class="times"><span id="time">0:00</span><span id="duration">0:00</span></div>
+    <div id="status" class="status"></div>
   </div>
-  <input id="seek" type="range" min="0" max="1" step="0.0005" value="0" disabled>
-  <div id="time" class="muted">0:00 / 0:00</div>
 
-  <label>Volume <span id="volume-value"></span>
-    <input id="volume" type="range" min="0" max="1" step="0.01">
-  </label>
-  <label>Opacity <span id="opacity-value"></span>
-    <input id="opacity" type="range" min="0" max="1" step="0.01">
-  </label>
-  <label class="checkbox"><input id="see-through" type="checkbox"> See-through UI (video behind the editor, theme backgrounds cleared)</label>
-  <label>Fit
-    <select id="fit">
-      <option value="cover">Cover (fill, crop edges)</option>
-      <option value="contain">Contain (whole frame)</option>
-    </select>
-  </label>
-  <label>Area
-    <select id="area">
-      <option value="fullscreen">Full window</option>
-      <option value="editor">Editor only</option>
-    </select>
-  </label>
-  <label>Audio track
-    <select id="audio-track" disabled></select>
-  </label>
+  <vscode-collapsible heading="Display" open>
+    <div class="group">
+      <vscode-label for="opacity">Opacity <span id="opacity-value" class="value"></span></vscode-label>
+      <input id="opacity" class="slider" type="range" min="0" max="1" step="0.01">
+      <vscode-checkbox id="see-through" label="See-through UI"></vscode-checkbox>
+      <div class="help">Draws the video behind the UI and clears the theme's backgrounds.</div>
+      <vscode-label for="fit">Fit</vscode-label>
+      <vscode-single-select id="fit">
+        <vscode-option value="cover">Cover (fill, crop edges)</vscode-option>
+        <vscode-option value="contain">Contain (whole frame)</vscode-option>
+      </vscode-single-select>
+      <vscode-label for="area">Area</vscode-label>
+      <vscode-single-select id="area">
+        <vscode-option value="fullscreen">Full window</vscode-option>
+        <vscode-option value="editor">Editor only</vscode-option>
+      </vscode-single-select>
+    </div>
+  </vscode-collapsible>
 
-  <div id="status" class="muted"></div>
+  <vscode-collapsible heading="Audio" open>
+    <div class="group">
+      <vscode-label for="volume">Volume <span id="volume-value" class="value"></span></vscode-label>
+      <input id="volume" class="slider" type="range" min="0" max="1" step="0.01">
+      <vscode-label for="audio-track">Track</vscode-label>
+      <vscode-single-select id="audio-track" disabled></vscode-single-select>
+    </div>
+  </vscode-collapsible>
+
   <script src="{{script}}"></script>
 </body>
 </html>
