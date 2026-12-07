@@ -47,7 +47,7 @@ Listing runs in the extension host, so it needs no CORS. Playback runs in the br
 
 With **See-through UI** on (the default), the video is drawn behind the editor and the theme's background colors are made transparent, so your theme doesn't tint the picture.
 The rule works from the theme itself rather than from a list of widgets. VS Code paints every surface from `--vscode-*` color variables, so the player rewrites each background variable once.
-The workbench parts (editor, side bar, panel, tabs) become fully transparent. Every other background, which covers popups, menus, dropdowns, dialogs, hovers and inputs, becomes the theme's color at 75% opacity.
+The workbench parts (editor, side bar, panel, tabs) become fully transparent. Every other background, which covers popups, menus, dropdowns, dialogs, hovers and inputs, becomes the theme's color at 60% opacity.
 A widget an extension or a VS Code update adds uses the same variables, so it follows the rule without changes. The rules are rebuilt when the theme changes.
 Borders keep the panes apart, and syntax colors keep your theme's colors.
 Opacity then works as the video's brightness. This only changes CSS in the page; your settings and theme are untouched.

@@ -90,7 +90,7 @@ const SURFACES = [
   'titleBar.inactiveBackground',
   'welcomePage.background',
 ];
-const OVERLAY_PERCENT = 75;
+const OVERLAY_PERCENT = 60;
 // Colors chosen for the see-through look rather than derived: a light wash for the active tab, and
 // light borders that keep the panes apart over a dark picture.
 const FIXED_COLORS = {
@@ -994,17 +994,13 @@ document.body.append(statsBox);
 
 // Page frame timing while the overlay is shown, to tell a slow page (long frames, slow input)
 // from a slow compositor (page frames on time but the screen stutters). Example: "page 118 fps · 2 missed · input→frame 9 ms".
-// A frame is missed when its gap is over 1.5 refresh periods; the period is the shortest gap seen (8.3 ms at 120 Hz).
-const pageFrames = { count: 0, missed: 0, worstInput: 0, last: 0, period: Infinity, pendingInput: 0, running: false };
+// A frame is missed when its gap is over 1.5 times the second's median gap (8.3 ms at 120 Hz).
+const pageFrames = { gaps: [], worstInput: 0, last: 0, pendingInput: 0, running: false };
 function countPageFrame(now) {
   if (!statsVisible) { Object.assign(pageFrames, { last: 0, running: false }); return; }
-  if (pageFrames.last) {
-    const gap = now - pageFrames.last;
-    if (gap > 2) pageFrames.period = Math.min(pageFrames.period, gap);
-    if (gap > pageFrames.period * 1.5) pageFrames.missed += 1;
-  }
+  if (pageFrames.last) pageFrames.gaps.push(now - pageFrames.last);
   if (pageFrames.pendingInput) pageFrames.worstInput = Math.max(pageFrames.worstInput, now - pageFrames.pendingInput);
-  Object.assign(pageFrames, { count: pageFrames.count + 1, last: now, pendingInput: 0 });
+  Object.assign(pageFrames, { last: now, pendingInput: 0 });
   requestAnimationFrame(countPageFrame);
 }
 for (const type of ['keydown', 'wheel', 'pointerdown']) {
@@ -1016,9 +1012,12 @@ setInterval(() => {
   if (!statsVisible || !player) return;
   const rect = activeSurface().getBoundingClientRect();
   Object.assign(statsBox.style, { left: `${rect.left + 12}px`, top: `${rect.top + 40}px` });
-  statsBox.textContent = `${player.statsLine}\npage ${pageFrames.count} fps · ${pageFrames.missed} missed · input→frame ${Math.round(pageFrames.worstInput)} ms`;
+  const gaps = pageFrames.gaps;
+  const median = [...gaps].sort((left, right) => left - right)[gaps.length >> 1] ?? 0;
+  const missed = gaps.filter((gap) => gap > median * 1.5).length;
+  statsBox.textContent = `${player.statsLine}\npage ${gaps.length} fps · ${missed} missed · input→frame ${Math.round(pageFrames.worstInput)} ms`;
   if (!pageFrames.running) { pageFrames.running = true; requestAnimationFrame(countPageFrame); }
-  Object.assign(pageFrames, { count: 0, missed: 0, worstInput: 0 });
+  Object.assign(pageFrames, { gaps: [], worstInput: 0 });
   Object.assign(stats, { dropped: 0, starved: 0, longestStarve: 0, maxFrameGap: 0, drawTime: 0, draws: 0 });
 }, 1000);
 
