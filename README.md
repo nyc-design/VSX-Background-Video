@@ -46,7 +46,10 @@ Listing runs in the extension host, so it needs no CORS. Playback runs in the br
 ## See-through UI
 
 With **See-through UI** on (the default), the video is drawn behind the editor and the theme's background colors are made transparent, so your theme doesn't tint the picture.
-Borders keep the panes apart, and syntax colors, menus, dialogs and hovers keep your theme's colors.
+The rule works from the theme itself rather than from a list of widgets. VS Code paints every surface from `--vscode-*` color variables, so the player rewrites each background variable once.
+The workbench parts (editor, side bar, panel, tabs) become fully transparent. Every other background, which covers popups, menus, dropdowns, dialogs, hovers and inputs, becomes the theme's color at 75% opacity.
+A widget an extension or a VS Code update adds uses the same variables, so it follows the rule without changes. The rules are rebuilt when the theme changes.
+Borders keep the panes apart, and syntax colors keep your theme's colors.
 Opacity then works as the video's brightness. This only changes CSS in the page; your settings and theme are untouched.
 It also clears the backgrounds of extension panes (webviews such as Pokechi), which code-server serves from the editor's own origin. VS Code Web serves webviews from another origin, so those keep their colors.
 The minimap and the overview ruler beside the scroll bar paint the editor background into canvases, so an SVG filter keys that color out and keeps the code and the marks.

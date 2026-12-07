@@ -8,6 +8,19 @@ body {
 #open-form, .now-playing { padding: 0 20px; }
 #open-form { margin: 4px 0 10px; }
 vscode-textfield, vscode-single-select { width: 100%; }
+/* The text field paints its background twice (its box and the <input> inside), so over the video two
+   see-through layers would look nearly solid. The form passes the theme's colors down, and the field
+   paints the background once itself. */
+#open-form {
+  --url-background: var(--vscode-settings-textInputBackground);
+  --url-border: var(--vscode-settings-textInputBorder, var(--vscode-settings-textInputBackground));
+}
+#url {
+  --vscode-settings-textInputBackground: transparent;
+  --vscode-settings-textInputBorder: var(--url-border);
+  background-color: var(--url-background);
+  border-radius: 4px;
+}
 .title {
   overflow: hidden;
   white-space: nowrap;

@@ -63,37 +63,39 @@ subtitleBox.style.cssText = 'position:fixed;pointer-events:none;z-index:99999;di
   + 'text-shadow:0 0 3px #000,0 0 3px #000,1px 1px 2px #000,-1px -1px 2px #000;';
 document.body.append(canvas, videoElement, label, subtitleBox);
 
-// See-through UI: with the video behind the UI, the theme's background colors are
-// made transparent by overriding their CSS variables, and the few containers that
-// paint a fixed color are cleared too. Borders keep the panes apart; syntax colors
-// and menus, dialogs and hovers keep the theme's colors.
-const CLEAR = 'transparent';
-const SEE_THROUGH_COLORS = {
-  'editor.background': CLEAR,
-  'editorGutter.background': CLEAR,
-  'editorPane.background': CLEAR,
-  'minimap.background': CLEAR,
-  'editorGroupHeader.tabsBackground': CLEAR,
-  'editorGroupHeader.noTabsBackground': CLEAR,
+// See-through UI: VS Code publishes every theme color as a --vscode-* CSS variable, and its parts,
+// widgets and extension views paint their backgrounds with them. Each background variable is rewritten
+// from the theme's own value: the shell's surfaces below are cleared, and everything drawn over them
+// (menus, quick open, dropdowns, hovers, inputs, highlights) keeps its color at OVERLAY_PERCENT, so the
+// video shows through. A widget or extension color VS Code adds later is covered without being listed.
+const SURFACES = [
+  'editor.background',
+  'editorGutter.background',
+  'editorPane.background',
+  'minimap.background',
+  'editorGroupHeader.tabsBackground',
+  'editorGroupHeader.noTabsBackground',
+  'tab.inactiveBackground',
+  'tab.unfocusedInactiveBackground',
+  'breadcrumb.background',
+  'sideBar.background',
+  'sideBarSectionHeader.background',
+  'sideBarTitle.background',
+  'activityBar.background',
+  'panel.background',
+  'terminal.background',
+  'statusBar.background',
+  'statusBar.noFolderBackground',
+  'titleBar.activeBackground',
+  'titleBar.inactiveBackground',
+  'welcomePage.background',
+];
+const OVERLAY_PERCENT = 75;
+// Colors chosen for the see-through look rather than derived: a light wash for the active tab, and
+// light borders that keep the panes apart over a dark picture.
+const FIXED_COLORS = {
   'tab.activeBackground': '#ffffff14',
-  'tab.inactiveBackground': CLEAR,
   'tab.unfocusedActiveBackground': '#ffffff0a',
-  'tab.unfocusedInactiveBackground': CLEAR,
-  'breadcrumb.background': CLEAR,
-  'editorStickyScroll.background': '#00000099',
-  'sideBar.background': CLEAR,
-  'sideBarSectionHeader.background': CLEAR,
-  'sideBarTitle.background': CLEAR,
-  'sideBarStickyScroll.background': '#00000099',
-  'activityBar.background': CLEAR,
-  'panel.background': CLEAR,
-  'panelStickyScroll.background': '#00000099',
-  'terminal.background': CLEAR,
-  'statusBar.background': CLEAR,
-  'statusBar.noFolderBackground': CLEAR,
-  'titleBar.activeBackground': CLEAR,
-  'titleBar.inactiveBackground': CLEAR,
-  'welcomePage.background': CLEAR,
   'editorGroup.border': '#ffffff26',
   'sideBar.border': '#ffffff26',
   'panel.border': '#ffffff26',
@@ -102,6 +104,24 @@ const SEE_THROUGH_COLORS = {
   'titleBar.border': '#ffffff26',
   'tab.border': '#ffffff1a',
 };
+const variableOf = (key) => `--vscode-${key.replace(/\./g, '-')}`;
+const SURFACE_VARIABLES = new Set(SURFACES.map(variableOf));
+const FIXED_VARIABLES = Object.fromEntries(Object.entries(FIXED_COLORS).map(([key, value]) => [variableOf(key), value]));
+
+// The overriding declarations for a theme's variables, given as [name, value] pairs.
+function seeThroughDeclarations(variables) {
+  const declarations = ['--modern-ui-shell-background: transparent !important;'];
+  for (const name of SURFACE_VARIABLES) declarations.push(`${name}: transparent !important;`);
+  for (const [name, value] of variables) {
+    if (!/background/i.test(name) || SURFACE_VARIABLES.has(name) || name in FIXED_VARIABLES) continue;
+    declarations.push(`${name}: color-mix(in srgb, ${value} ${OVERLAY_PERCENT}%, transparent) !important;`);
+  }
+  for (const [name, value] of Object.entries(FIXED_VARIABLES)) declarations.push(`${name}: ${value} !important;`);
+  return declarations.join('');
+}
+
+// A few containers are painted by VS Code with the theme's color itself, not its variable, so they are
+// cleared directly. All of them are parts of the shell layout.
 const FIXED_BACKGROUNDS = [
   '.monaco-workbench',
   '.monaco-workbench .monaco-grid-view',
@@ -121,13 +141,20 @@ const FIXED_BACKGROUNDS = [
   '.monaco-workbench .monaco-editor .inputarea.ime-input',
   '.monaco-workbench .xterm .xterm-viewport',
 ];
+// Widgets VS Code paints with a theme color's value rather than its variable. Each is pointed back at
+// its variable, which the see-through declarations have already rewritten.
+const INLINE_PAINTS = {
+  '.monaco-workbench .terminal.xterm': 'terminal.background',
+  '.monaco-workbench .xterm .xterm-scrollable-element': 'terminal.background',
+  '.monaco-workbench .notifications-center-header': 'notificationCenterHeader.background',
+  '.monaco-workbench .notification-toast': 'notifications.background',
+};
 // VS Code paints tabs and the current line from the theme service (inline styles and
 // theme rules, not variables), so they need their own !important rules.
 // The minimap and the overview ruler (the strip under the scroll bar) paint the editor background
 // into canvas pixels, so editorKeyFilter keys that color out.
-const seeThroughCss = `.monaco-workbench {--modern-ui-shell-background: transparent !important;${Object.entries(SEE_THROUGH_COLORS)
-  .map(([key, value]) => `--vscode-${key.replace('.', '-')}: ${value} !important;`).join('')}}
-${FIXED_BACKGROUNDS.join(',\n')} { background-color: transparent !important; }
+const seeThroughRules = `${FIXED_BACKGROUNDS.join(',\n')} { background-color: transparent !important; }
+${Object.entries(INLINE_PAINTS).map(([selector, key]) => `${selector} { background-color: var(${variableOf(key)}) !important; }`).join('\n')}
 .monaco-workbench .part.editor .title .tab.active { background-color: #ffffff14 !important; }
 .monaco-workbench .monaco-editor .view-overlays .current-line,
 .monaco-workbench .monaco-editor .margin-view-overlays .current-line { background-color: #ffffff12 !important; }
@@ -135,6 +162,31 @@ ${FIXED_BACKGROUNDS.join(',\n')} { background-color: transparent !important; }
 .monaco-workbench .monaco-editor .decorationsOverviewRuler { filter: url(#background-video-editor-key); }`;
 const seeThroughStyle = document.createElement('style');
 document.head.append(seeThroughStyle);
+
+// The <style> VS Code writes the theme's variables into, and the [name, value] pairs in it.
+function themeStyle() {
+  for (const style of document.querySelectorAll('style')) {
+    if (style !== seeThroughStyle && style.textContent.includes('--vscode-editor-background:')) return style;
+  }
+  return null;
+}
+const themeVariables = (text) => [...text.matchAll(/(--vscode-[\w-]+):\s*([^;}]+)/g)].map(([, name, value]) => [name, value.trim()]);
+
+// The see-through stylesheet for the current theme. A theme change rewrites the theme's <style>,
+// and themeObserver rebuilds this from it.
+function seeThroughCss() {
+  const theme = themeStyle();
+  return `.monaco-workbench {${seeThroughDeclarations(theme ? themeVariables(theme.textContent) : [])}}\n${seeThroughRules}`;
+}
+let observedTheme = null;
+const themeObserver = new MutationObserver(() => applyView());
+function observeTheme() {
+  const theme = themeStyle();
+  if (!theme || theme === observedTheme) return;
+  themeObserver.disconnect();
+  themeObserver.observe(theme, { childList: true, characterData: true, subtree: true });
+  observedTheme = theme;
+}
 
 // An SVG filter that turns pixels near the editor background's luminance transparent and
 // keeps the rest (code shapes, error marks) opaque.
@@ -156,12 +208,7 @@ let editorKeyColor = '';
 // The theme's editor background, from the variables VS Code writes for the theme. The
 // see-through rules override those variables, so the computed style can't be used.
 function themeEditorBackground() {
-  for (const style of document.querySelectorAll('style')) {
-    if (style === seeThroughStyle) continue;
-    const found = /--vscode-editor-background:\s*([^;}]+)/.exec(style.textContent);
-    if (found) return found[1].trim();
-  }
-  return '';
+  return /--vscode-editor-background:\s*([^;}]+)/.exec(themeStyle()?.textContent ?? '')?.[1].trim() ?? '';
 }
 const colorProbe = document.createElement('div');
 function updateEditorKey() {
@@ -179,7 +226,8 @@ function updateEditorKey() {
 
 // Webviews (extension panes such as this one, Pokechi or VS Code Pokémon) get the theme as
 // inline variables on their <html>. In code-server they are same-origin frames, so the page
-// adopts the same overrides into each one. Cross-origin webviews (VS Code Web) keep their colors.
+// adopts the same overrides into each one, rebuilt when VS Code sends a new theme.
+// Cross-origin webviews (VS Code Web) keep their colors.
 const webviewSheets = new WeakMap();
 function webviewDocuments() {
   const documents = [];
@@ -196,16 +244,21 @@ function webviewDocuments() {
 }
 function applyWebviewSeeThrough(enabled) {
   for (const content of webviewDocuments()) {
-    let sheet = webviewSheets.get(content);
-    if (!sheet) {
-      sheet = new content.defaultView.CSSStyleSheet();
-      sheet.replaceSync(`html {${Object.entries(SEE_THROUGH_COLORS).map(([key, value]) => `--vscode-${key.replace('.', '-')}: ${value} !important;`).join('')}}
-        html, body { background-color: transparent !important; }`);
-      webviewSheets.set(content, sheet);
+    const root = content.documentElement;
+    let entry = webviewSheets.get(content);
+    if (!entry) {
+      entry = { sheet: new content.defaultView.CSSStyleSheet(), theme: null };
+      webviewSheets.set(content, entry);
     }
-    const adopted = content.adoptedStyleSheets.includes(sheet);
-    if (enabled && !adopted) content.adoptedStyleSheets = [...content.adoptedStyleSheets, sheet];
-    if (!enabled && adopted) content.adoptedStyleSheets = content.adoptedStyleSheets.filter((existing) => existing !== sheet);
+    const theme = root.getAttribute('style') ?? '';
+    if (enabled && entry.theme !== theme) {
+      entry.theme = theme;
+      const variables = [...root.style].filter((name) => name.startsWith('--vscode-')).map((name) => [name, root.style.getPropertyValue(name)]);
+      entry.sheet.replaceSync(`html {${seeThroughDeclarations(variables)}}\nhtml, body { background-color: transparent !important; }`);
+    }
+    const adopted = content.adoptedStyleSheets.includes(entry.sheet);
+    if (enabled && !adopted) content.adoptedStyleSheets = [...content.adoptedStyleSheets, entry.sheet];
+    if (!enabled && adopted) content.adoptedStyleSheets = content.adoptedStyleSheets.filter((existing) => existing !== entry.sheet);
   }
 }
 
@@ -268,7 +321,8 @@ function applyView() {
   }
   document.body.style.background = behind ? '#000' : '';
   // Rewriting the stylesheet restyles the whole workbench, so only do it when it changes.
-  const css = behind ? seeThroughCss : '';
+  if (behind) observeTheme();
+  const css = behind ? seeThroughCss() : '';
   if (seeThroughStyle.textContent !== css) seeThroughStyle.textContent = css;
   applyWebviewSeeThrough(behind);
   if (behind) updateEditorKey();
@@ -318,8 +372,7 @@ const resizeObserver = new ResizeObserver(() => layout());
 resizeObserver.observe(document.documentElement);
 let observedEditor = null;
 // Webviews and the minimap come and go as panes and editors open, so they are checked every
-// 2 s while a video is behind the UI. A theme change is picked up within 10 s.
-let seeThroughTicks = 0;
+// 2 s while a video is behind the UI. A theme change arrives through themeObserver.
 setInterval(() => {
   const editor = document.querySelector('.monaco-workbench .part.editor');
   if (editor && editor !== observedEditor) {
@@ -329,8 +382,6 @@ setInterval(() => {
   }
   if (view.layer !== 'behind' || !player) return;
   applyWebviewSeeThrough(true);
-  seeThroughTicks += 1;
-  if (seeThroughTicks % 5 === 0) updateEditorKey();
 }, 2000);
 
 async function ensureDecoder(track) {
@@ -941,12 +992,33 @@ statsBox.style.cssText = 'position:fixed;pointer-events:none;z-index:99999;displ
   + 'font:11px ui-monospace,monospace;color:#fff;background:rgba(0,0,0,.7);';
 document.body.append(statsBox);
 
+// Page frame timing while the overlay is shown, to tell a slow page (long frames, slow input)
+// from a slow compositor (page frames on time but the screen stutters). Example: "page 118 fps · 2 missed · input→frame 9 ms".
+// A frame is missed when its gap is over 1.5 refresh periods; the period is the shortest gap seen (8.3 ms at 120 Hz).
+const pageFrames = { count: 0, missed: 0, worstInput: 0, last: 0, period: Infinity, pendingInput: 0, running: false };
+function countPageFrame(now) {
+  if (!statsVisible) { Object.assign(pageFrames, { last: 0, running: false }); return; }
+  if (pageFrames.last) {
+    const gap = now - pageFrames.last;
+    if (gap > 2) pageFrames.period = Math.min(pageFrames.period, gap);
+    if (gap > pageFrames.period * 1.5) pageFrames.missed += 1;
+  }
+  if (pageFrames.pendingInput) pageFrames.worstInput = Math.max(pageFrames.worstInput, now - pageFrames.pendingInput);
+  Object.assign(pageFrames, { count: pageFrames.count + 1, last: now, pendingInput: 0 });
+  requestAnimationFrame(countPageFrame);
+}
+for (const type of ['keydown', 'wheel', 'pointerdown']) {
+  window.addEventListener(type, (event) => { if (statsVisible && !pageFrames.pendingInput) pageFrames.pendingInput = event.timeStamp; }, { capture: true, passive: true });
+}
+
 setInterval(() => {
   statsBox.style.display = statsVisible && player ? 'block' : 'none';
   if (!statsVisible || !player) return;
   const rect = activeSurface().getBoundingClientRect();
   Object.assign(statsBox.style, { left: `${rect.left + 12}px`, top: `${rect.top + 40}px` });
-  statsBox.textContent = player.statsLine;
+  statsBox.textContent = `${player.statsLine}\npage ${pageFrames.count} fps · ${pageFrames.missed} missed · input→frame ${Math.round(pageFrames.worstInput)} ms`;
+  if (!pageFrames.running) { pageFrames.running = true; requestAnimationFrame(countPageFrame); }
+  Object.assign(pageFrames, { count: 0, missed: 0, worstInput: 0 });
   Object.assign(stats, { dropped: 0, starved: 0, longestStarve: 0, maxFrameGap: 0, drawTime: 0, draws: 0 });
 }, 1000);
 
