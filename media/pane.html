@@ -26,7 +26,8 @@
     <div id="status" class="status"></div>
   </div>
 
-  <vscode-collapsible heading="Display" open>
+  <details class="section" open>
+    <summary><span class="codicon codicon-chevron-right"></span>Display</summary>
     <div class="group">
       <vscode-label for="opacity">Opacity <span id="opacity-value" class="value"></span></vscode-label>
       <input id="opacity" class="slider" type="range" min="0" max="1" step="0.01">
@@ -43,16 +44,17 @@
         <vscode-option value="editor">Editor only</vscode-option>
       </vscode-single-select>
     </div>
-  </vscode-collapsible>
+  </details>
 
-  <vscode-collapsible heading="Audio" open>
+  <details class="section" open>
+    <summary><span class="codicon codicon-chevron-right"></span>Audio</summary>
     <div class="group">
       <vscode-label for="volume">Volume <span id="volume-value" class="value"></span></vscode-label>
       <input id="volume" class="slider" type="range" min="0" max="1" step="0.01">
       <vscode-label for="audio-track">Track</vscode-label>
       <vscode-single-select id="audio-track" disabled></vscode-single-select>
     </div>
-  </vscode-collapsible>
+  </details>
 
   <script src="{{script}}"></script>
 </body>

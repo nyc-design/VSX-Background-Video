@@ -36,6 +36,8 @@ Listing runs in the extension host, so it needs no CORS. Playback runs in the br
 With **See-through UI** on (the default), the video is drawn behind the editor and the theme's background colors are made transparent, so your theme doesn't tint the picture.
 Borders keep the panes apart, and syntax colors, menus, dialogs and hovers keep your theme's colors.
 Opacity then works as the video's brightness. This only changes CSS in the page; your settings and theme are untouched.
+It also clears the backgrounds of extension panes (webviews such as Pokechi), which code-server serves from the editor's own origin. VS Code Web serves webviews from another origin, so those keep their colors.
+The minimap paints its background into a canvas, so an SVG filter keys that color out and keeps the code.
 With it off, the video is drawn over the UI at the chosen opacity, which works with any theme.
 
 ## Cross-origin sources

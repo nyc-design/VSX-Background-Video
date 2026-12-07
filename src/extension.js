@@ -60,6 +60,18 @@ function parseTime(text) {
 
 const PERSISTED_KEYS = ['opacity', 'volume', 'fit', 'area', 'seeThrough'];
 
+// Shows failures instead of dropping them. For example, VS Code refuses every settings
+// write while settings.json has a syntax error, and then Open and Close would do nothing.
+async function reportErrors(action) {
+  try {
+    return await action();
+  } catch (error) {
+    console.error('background-video:', error);
+    vscode.window.showErrorMessage(`Background Video: ${error?.message ?? error}`);
+    return undefined;
+  }
+}
+
 // The Player view. Its controls talk to the player in the page directly with
 // postMessage (see src/pane.js). The extension saves what should persist, and
 // relays keyboard commands through the pane because that is faster than state.json.
@@ -83,7 +95,7 @@ function createPaneProvider(context, settings, handlers) {
         .replace('{{codicons}}', asset(paneDir, 'codicon.css'))
         .replace('{{style}}', asset(mediaDir, 'pane.css'))
         .replace('{{script}}', asset(paneDir, 'pane.js'));
-      webview.onDidReceiveMessage(async (message) => {
+      webview.onDidReceiveMessage((message) => reportErrors(async () => {
         if (message.type === 'ready') postSettings();
         if (message.type === 'open') await handlers.open(String(message.url));
         if (message.type === 'close') await handlers.open('');
@@ -91,7 +103,7 @@ function createPaneProvider(context, settings, handlers) {
         if (message.type === 'setting' && PERSISTED_KEYS.includes(message.key)) {
           await settings().update(message.key, message.value, vscode.ConfigurationTarget.Global);
         }
-      });
+      }));
       webviewView.onDidDispose(() => { view = null; });
     },
     postSettings,
@@ -166,7 +178,7 @@ function activate(context) {
     vscode.window.createTreeView('backgroundVideo.library', { treeDataProvider: library, showCollapseAll: true }),
   );
 
-  const register = (id, handler) => context.subscriptions.push(vscode.commands.registerCommand(id, handler));
+  const register = (id, handler) => context.subscriptions.push(vscode.commands.registerCommand(id, (...args) => reportErrors(() => handler(...args))));
   register('backgroundVideo.open', async () => {
     const url = await vscode.window.showInputBox({
       prompt: 'Video URL (MKV or MP4). Use https://user:password@host/path for Basic auth.',

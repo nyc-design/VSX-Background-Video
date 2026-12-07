@@ -4,3 +4,4 @@ build.mjs
 package-lock.json
 .gitignore
 .github/**
+.gitnexus/**

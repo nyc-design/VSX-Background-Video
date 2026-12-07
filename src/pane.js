@@ -3,7 +3,6 @@
 // answers with its time, duration and tracks. Changes that should persist also go
 // to the extension, which saves them as settings and relays keyboard commands here.
 import '@vscode-elements/elements/dist/vscode-checkbox/index.js';
-import '@vscode-elements/elements/dist/vscode-collapsible/index.js';
 import '@vscode-elements/elements/dist/vscode-icon/index.js';
 import '@vscode-elements/elements/dist/vscode-label/index.js';
 import '@vscode-elements/elements/dist/vscode-option/index.js';

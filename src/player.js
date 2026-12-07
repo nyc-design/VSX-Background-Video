@@ -82,6 +82,9 @@ const FIXED_BACKGROUNDS = [
   '.monaco-workbench .editor-group-container',
   '.monaco-workbench .editor-container',
   '.monaco-workbench .part.editor .title',
+  '.monaco-workbench .part.editor .title .tabs-and-actions-container',
+  '.monaco-workbench .part.editor .title .tab',
+  '.monaco-workbench .part.editor .title .tab-fill',
   '.monaco-workbench .minimap',
   '.monaco-workbench .monaco-editor',
   '.monaco-workbench .monaco-editor .margin',
@@ -89,12 +92,87 @@ const FIXED_BACKGROUNDS = [
   '.monaco-workbench .monaco-editor .inputarea.ime-input',
   '.monaco-workbench .xterm .xterm-viewport',
 ];
+// VS Code paints tabs and the current line from the theme service (inline styles and
+// theme rules, not variables), so they need their own !important rules.
+// The minimap draws its background into canvas pixels, so minimapKeyFilter keys it out.
 const seeThroughCss = `.monaco-workbench {--modern-ui-shell-background: transparent !important;${Object.entries(SEE_THROUGH_COLORS)
   .map(([key, value]) => `--vscode-${key.replace('.', '-')}: ${value} !important;`).join('')}}
 ${FIXED_BACKGROUNDS.join(',\n')} { background-color: transparent !important; }
-.monaco-workbench .minimap canvas { mix-blend-mode: lighten; }`;
+.monaco-workbench .part.editor .title .tab.active { background-color: #ffffff14 !important; }
+.monaco-workbench .monaco-editor .view-overlays .current-line,
+.monaco-workbench .monaco-editor .margin-view-overlays .current-line { background-color: #ffffff12 !important; }
+.monaco-workbench .minimap canvas:not(.minimap-decorations-layer) { filter: url(#background-video-minimap-key); }`;
 const seeThroughStyle = document.createElement('style');
 document.head.append(seeThroughStyle);
+
+// An SVG filter that turns pixels near the minimap's background luminance transparent and
+// keeps brighter text, e.g. on a dark theme alpha = 4 × (luminance − background luminance).
+const SVG = 'http://www.w3.org/2000/svg';
+const minimapKeySvg = document.createElementNS(SVG, 'svg');
+minimapKeySvg.setAttribute('width', '0');
+minimapKeySvg.setAttribute('height', '0');
+minimapKeySvg.style.position = 'absolute';
+const minimapKeyFilter = document.createElementNS(SVG, 'filter');
+minimapKeyFilter.id = 'background-video-minimap-key';
+minimapKeyFilter.setAttribute('color-interpolation-filters', 'sRGB');
+const minimapKeyMatrix = document.createElementNS(SVG, 'feColorMatrix');
+minimapKeyMatrix.setAttribute('type', 'matrix');
+minimapKeyFilter.append(minimapKeyMatrix);
+minimapKeySvg.append(minimapKeyFilter);
+document.body.append(minimapKeySvg);
+let minimapBackground = '';
+
+// Reads the minimap's background from its bottom-right pixel, which is empty in almost every file.
+function updateMinimapKey() {
+  const minimap = document.querySelector('.monaco-workbench .minimap canvas:not(.minimap-decorations-layer)');
+  if (!minimap?.width) return;
+  let pixel;
+  try {
+    pixel = minimap.getContext('2d')?.getImageData(minimap.width - 1, minimap.height - 1, 1, 1).data;
+  } catch {
+    return;
+  }
+  if (!pixel || pixel[3] === 0) return;
+  const key = pixel.slice(0, 3).join(',');
+  if (key === minimapBackground) return;
+  minimapBackground = key;
+  const luminance = (0.299 * pixel[0] + 0.587 * pixel[1] + 0.114 * pixel[2]) / 255;
+  const direction = luminance < 0.5 ? 1 : -1;
+  const gain = 4 * direction;
+  minimapKeyMatrix.setAttribute('values', `1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  ${0.299 * gain} ${0.587 * gain} ${0.114 * gain} 0 ${-luminance * gain}`);
+}
+
+// Webviews (extension panes such as this one, Pokechi or VS Code Pokémon) get the theme as
+// inline variables on their <html>. In code-server they are same-origin frames, so the page
+// adopts the same overrides into each one. Cross-origin webviews (VS Code Web) keep their colors.
+const webviewSheets = new WeakMap();
+function webviewDocuments() {
+  const documents = [];
+  for (const host of document.querySelectorAll('iframe.webview')) {
+    try {
+      for (const content of host.contentDocument?.querySelectorAll('iframe') ?? []) {
+        if (content.contentDocument?.documentElement) documents.push(content.contentDocument);
+      }
+    } catch {
+      // Cross-origin webview.
+    }
+  }
+  return documents;
+}
+function applyWebviewSeeThrough(enabled) {
+  for (const content of webviewDocuments()) {
+    let sheet = webviewSheets.get(content);
+    if (!sheet) {
+      sheet = new content.defaultView.CSSStyleSheet();
+      sheet.replaceSync(`html {${Object.entries(SEE_THROUGH_COLORS).map(([key, value]) => `--vscode-${key.replace('.', '-')}: ${value} !important;`).join('')}}
+        html, body { background-color: transparent !important; }`);
+      webviewSheets.set(content, sheet);
+    }
+    const adopted = content.adoptedStyleSheets.includes(sheet);
+    if (enabled && !adopted) content.adoptedStyleSheets = [...content.adoptedStyleSheets, sheet];
+    if (!enabled && adopted) content.adoptedStyleSheets = content.adoptedStyleSheets.filter((existing) => existing !== sheet);
+  }
+}
 
 // Safari keeps an AudioContext suspended until a user gesture in the page, so the
 // first click or key press anywhere in the editor starts playback.
@@ -139,6 +217,8 @@ function applyView() {
   canvas.style.zIndex = behind ? '-1' : '99998';
   document.body.style.background = behind ? '#000' : '';
   seeThroughStyle.textContent = behind ? seeThroughCss : '';
+  applyWebviewSeeThrough(behind);
+  if (behind) updateMinimapKey();
   gainNode.gain.value = view.volume;
   layout();
 }
@@ -150,7 +230,14 @@ function layout() {
   Object.assign(canvas.style, { left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px` });
   Object.assign(label.style, { right: `${window.innerWidth - rect.left - rect.width + 12}px`, bottom: `${window.innerHeight - rect.top - rect.height + 12}px` });
 }
-setInterval(layout, 500);
+setInterval(() => {
+  layout();
+  // Webviews and the minimap come and go as panes and editors open, so keep them in step.
+  if (view.layer === 'behind' && player) {
+    applyWebviewSeeThrough(true);
+    updateMinimapKey();
+  }
+}, 500);
 window.addEventListener('resize', layout);
 
 async function ensureDecoder(track) {
