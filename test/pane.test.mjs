@@ -48,7 +48,13 @@ class FakeElement {
     return [];
   }
 
-  replaceChildren() {}
+  append(...children) {
+    this.children = [...(this.children ?? []), ...children];
+  }
+
+  replaceChildren(...children) {
+    this.children = children;
+  }
 }
 
 // Loads the pane and returns handles for talking to it as the page, the extension and strangers.
@@ -59,6 +65,7 @@ function loadPane() {
   // The pane's timers that are still due to fire, so a test can check nothing is left running.
   const pendingTimers = new Set();
   let onMessage;
+  let paneState;
   const document = {
     activeElement: null,
     getElementById(id) {
@@ -85,7 +92,11 @@ function loadPane() {
       clearTimeout(timer);
     },
     setInterval: () => assert.fail('the pane uses no interval'),
-    acquireVsCodeApi: () => ({ postMessage: (message) => toExtension.push(structuredClone(message)) }),
+    acquireVsCodeApi: () => ({
+      postMessage: (message) => toExtension.push(structuredClone(message)),
+      getState: () => paneState,
+      setState: (state) => { paneState = state; },
+    }),
     addEventListener(type, listener) {
       if (type === 'message') onMessage = listener;
     },
@@ -217,4 +228,50 @@ test('every control the pane uses is in pane.html', () => {
   const ids = [...pane.elements.keys()];
   assert.ok(ids.length > 10);
   for (const id of ids) assert.match(html, new RegExp(`id="${id}"`), `pane.html has no #${id}`);
+});
+
+test('the Images section edits the chosen area through the extension', () => {
+  const pane = loadPane();
+  const images = { editor: { urls: ['https://img.example.com/a.jpg', 'https://img.example.com/b.png'], rotate: true, interval: 600 } };
+  pane.fromExtension({ type: 'settings', settings: { shortcuts: {}, images, imageFailures: [{ url: 'https://img.example.com/b.png', message: '404' }] } });
+  pane.element('image-area').dispatch('change', { target: { value: 'editor' } });
+
+  const rows = pane.element('image-list').children;
+  assert.deepEqual(rows.map((row) => row.children[0].textContent), ['a.jpg', 'b.png']);
+  assert.equal(rows[1].children[0].className, 'name failed');
+  assert.equal(pane.element('image-rotate').checked, true);
+  assert.equal(pane.element('image-interval-value').textContent, '10 min');
+
+  rows[0].children[1].dispatch('click');
+  pane.element('image-interval').value = '2';
+  pane.element('image-interval').dispatch('change');
+  pane.element('image-rotate').dispatch('change', { target: { checked: false } });
+  assert.deepEqual(pane.toExtension.filter((message) => message.type === 'image'), [
+    { type: 'image', action: 'remove', area: 'editor', url: 'https://img.example.com/a.jpg' },
+    { type: 'image', action: 'interval', area: 'editor', value: 60 },
+    { type: 'image', action: 'rotate', area: 'editor', value: false },
+  ]);
+});
+
+test('a typed image URL stays in the field until the extension has added it', () => {
+  const pane = loadPane();
+  pane.element('image-url').value = 'https://img.example.com/c.webp';
+  pane.element('image-form').dispatch('submit');
+  assert.deepEqual(pane.toExtension.filter((message) => message.type === 'image'), [
+    { type: 'image', action: 'add', area: 'fullscreen', url: 'https://img.example.com/c.webp' },
+  ]);
+  pane.fromExtension({ type: 'settings', settings: { shortcuts: {}, images: {} } });
+  assert.equal(pane.element('image-url').value, 'https://img.example.com/c.webp');
+  pane.fromExtension({ type: 'settings', settings: { shortcuts: {}, images: { fullscreen: { urls: ['https://img.example.com/c.webp'], rotate: false, interval: 300 } } } });
+  assert.equal(pane.element('image-url').value, '');
+});
+
+test('the page gets the image layers once the extension has synced them', () => {
+  const pane = loadPane();
+  pane.fromPage();
+  pane.fromExtension({ type: 'settings', settings: { shortcuts: {} } });
+  assert.equal('layers' in pane.sentToPage().at(-1).message.value, false);
+  const layers = { panel: { files: ['3f9c0a1be2d47781.jpg'], rotate: false, interval: 300 } };
+  pane.fromExtension({ type: 'settings', settings: { shortcuts: {}, layers } });
+  assert.deepEqual(pane.sentToPage().at(-1).message, { source: 'background-video-pane', action: 'display', value: { layers } });
 });

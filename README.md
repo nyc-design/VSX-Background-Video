@@ -1,19 +1,19 @@
-# Background Video
+# Background View
 
-Plays a video behind your code in code-server and VS Code Web, so you can watch a show while you work.
+Plays a video behind your code in code-server and VS Code Web, so you can watch a show while you work. It can also show images, or rotate through them, behind any part of the editor.
 
 MKV and MP4 files with H.264 or HEVC video work, including in Safari, which can't play MKV in a `<video>` element.
 Audio can be AAC, Opus, FLAC, AC-3, E-AC-3, DTS or TrueHD. MPEG-2 and VC-1 video don't play, because browsers have no decoder for them.
 
 ## Use
 
-Open the **Background Video** view in the activity bar, paste the file's URL in the **Player** pane and press the play icon (or Enter).
+Open the **Background View** view in the activity bar, paste the file's URL in the **Player** pane and press the play icon (or Enter).
 For Basic auth, use `https://user:password@host/path`, or add the server to the **Library**.
 The first time, the extension adds its player to the editor page and asks you to reload.
 Click or type anywhere in the editor once to start the sound, because browsers only allow audio after a user gesture in the page.
 
 The Player pane uses VS Code's own controls ([vscode-elements](https://vscode-elements.github.io)) and codicons, so it follows your theme.
-It has play/pause, skip, a seek bar, and collapsible **Display** (opacity, See-through UI, fit, area, playback stats), **Audio** (volume, track) and **Subtitles** sections.
+It has play/pause, skip, a seek bar, and collapsible **Display** (opacity, See-through UI, fit, area, playback stats), **Audio** (volume, track), **Subtitles** and **Images** sections.
 Display and volume changes apply immediately and are saved as `backgroundVideo.*` settings, which every window shares.
 
 Each browser window plays its own video. Opening, pausing or seeking in one window doesn't affect another, even on another device.
@@ -27,7 +27,8 @@ A duplicated tab starts with nothing playing.
 | `Ctrl+Alt+,` | Back 10 seconds |
 
 The page handles these itself, so they only reach the window you're typing in. They are physical keys (on a Mac, `Alt` is Option), and `backgroundVideo.shortcuts` changes them.
-The status bar button also plays and pauses. Every action is in the Command Palette under "Background Video".
+The status bar button also plays and pauses. Every action is in the Command Palette under "Background View".
+The extension was called Background Video before images were added. Its id, commands and `backgroundVideo.*` settings keep that name, so nothing needs migrating.
 
 ## Subtitles
 
@@ -40,8 +41,23 @@ The player finds each line through the file's index (Cues) and fetches only the 
 
 The **Library** view browses WebDAV servers. Press **+** and enter the server URL, then a username and password if it needs them.
 The password is kept in the editor's secret storage; `backgroundVideo.webdavSources` only holds the name, URL and username.
-The view lists folders and video files (`.mkv`, `.mp4`, `.m4v`, `.mov`, `.webm`), and clicking a file plays it.
+The view lists folders, video files (`.mkv`, `.mp4`, `.m4v`, `.mov`, `.webm`) and images. Clicking a video plays it, and clicking an image asks which area to add it to.
 Listing runs in the extension host, so it needs no CORS. Playback runs in the browser, so it needs the same cross-origin access as any other URL (see below).
+
+## Images
+
+The **Images** section adds pictures to an area: the full window, the editor, the side bar, the secondary side bar or the panel.
+Pick the area, then paste an image URL or click an image in the Library. Each area has its own list. With **Rotate** on, the area moves to the next image at the interval set by the slider (10 seconds to an hour).
+The images, rotation and interval are saved in `backgroundVideo.images` and shared by every window. Opacity and fit are shared with the video.
+A picture can sit under a part while the video plays in another area; with a full-window image, the video is drawn over it.
+With See-through on, a part with no picture under it keeps its theme color.
+
+The extension host downloads each image, so Library images use the saved password.
+The file's bytes must be PNG, JPEG, GIF, WebP, AVIF or BMP (checked with [file-type](https://github.com/sindresorhus/file-type)), up to 50 MB.
+SVG isn't accepted, because the page serves the file from the editor's own origin, where a script in an SVG could run with the editor's access.
+The files go next to the player, in `out/vs/code/browser/workbench/background-video-images/`, and the page loads them from its own origin. A browser can't send the Library's password with an `<img>`, and an `http:` server would be blocked as mixed content on an `https:` editor.
+
+A window learns about image changes from its pane. A window whose pane has never been opened since it loaded shows changes made elsewhere (another device or a hand edit) after a reload.
 
 ## See-through UI
 
@@ -83,13 +99,14 @@ The editor's CSP only allows `https:` URLs from other origins.
 - The `<video>` path buffers 20 seconds ahead. It removes played video only up to a key frame whose group has fully played, because Media Source Extensions also removes every frame that depends on a removed one. A time-based cut in a film with 10-second groups would remove the group being shown. The canvas path reads up to 30 seconds (at most 96 MB) ahead over two parallel range requests and decodes a few frames ahead, into a canvas no larger than the screen.
   **Show playback stats** overlays the path in use, how far ahead it has buffered, dropped frames, and (for `<video>`) how far the picture is from the sound.
 - FLAC and Opus with more than two channels (5.1, 7.1) are decoded in a Web Worker by [`@wasm-audio-decoders/flac`](https://github.com/eshaz/wasm-audio-decoders) and [`opus-decoder`](https://github.com/eshaz/wasm-audio-decoders), because WebCodecs in Safari decodes neither.
-- **Background Video: Remove Player from Editor** stops the video, removes the tag and the folder, and keeps them out until you open a video again.
+- **Background View: Remove Player from Editor** stops the video, removes the tag, the player folder and the downloaded images, and keeps them out until you open a video again.
 
 ### When nothing plays
 
 With no video open, or with the video paused, the player sets no timers and requests no animation frames.
 Its listeners and observers wake only when something changes, such as a message from the pane, a resize or a theme change.
-- The page loads a small script (about 19 KB). The player engine and mediabunny load with the first video.
+- The page loads a small script (about 23 KB). The player engine and mediabunny load with the first video.
+- Images are plain `<img>` layers. Rotation sets one timer per rotating area and stops while the tab is hidden; without rotation, images set no timers.
 - The AudioContext is made with the first video and suspended whenever nothing plays, which releases the audio device. It is never closed, because Safari would need another click to start a new one.
 - While paused, the decoders and the read-ahead wait for playback to change instead of checking on a timer.
 - See-through reacts to events only: a theme change, or a webview frame loading.

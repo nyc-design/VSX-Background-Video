@@ -1,9 +1,12 @@
 // The Library view: a native tree of WebDAV sources. Listing runs in the extension
-// host, so it needs no CORS; only playback runs in the browser.
+// host, so it needs no CORS. Clicking a video plays it in the browser; clicking an image
+// adds it to a background image area, and the extension host downloads it.
 const vscode = require('vscode');
 const { createClient } = require('webdav');
 
 const VIDEO_FILE = /\.(mkv|mp4|m4v|mov|webm)$/i;
+// What src/images.js accepts; it checks the downloaded bytes too.
+const IMAGE_FILE = /\.(png|jpe?g|gif|webp|avif|bmp)$/i;
 const settings = () => vscode.workspace.getConfiguration('backgroundVideo');
 const secretKey = (source) => `webdav:${source.username ?? ''}@${source.url}`;
 
@@ -100,11 +103,20 @@ class Library {
     }
     const isFolder = node.entry.type === 'directory';
     const item = new vscode.TreeItem(node.entry.basename, isFolder ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None);
-    item.iconPath = new vscode.ThemeIcon(isFolder ? 'folder' : 'file-media');
-    if (!isFolder) {
-      const url = fileUrl(node.source, node.entry.filename);
+    if (isFolder) {
+      item.iconPath = new vscode.ThemeIcon('folder');
+      return item;
+    }
+    const url = fileUrl(node.source, node.entry.filename);
+    item.tooltip = url;
+    if (IMAGE_FILE.test(node.entry.basename)) {
+      item.iconPath = new vscode.ThemeIcon('file-media');
+      item.description = node.entry.size ? `${(node.entry.size / 1e6).toFixed(1)} MB` : undefined;
+      item.command = { command: 'backgroundVideo.addImage', title: 'Add as Background Image', arguments: [url] };
+      item.contextValue = 'image';
+    } else {
+      item.iconPath = new vscode.ThemeIcon('device-camera-video');
       item.description = node.entry.size ? `${(node.entry.size / 1e9).toFixed(1)} GB` : undefined;
-      item.tooltip = url;
       item.command = { command: 'backgroundVideo.playUrl', title: 'Play', arguments: [url] };
       item.contextValue = 'video';
     }
@@ -122,9 +134,9 @@ class Library {
     try {
       const entries = await (await this.client(source)).getDirectoryContents(path);
       const visible = entries
-        .filter((entry) => entry.type === 'directory' || VIDEO_FILE.test(entry.basename))
+        .filter((entry) => entry.type === 'directory' || VIDEO_FILE.test(entry.basename) || IMAGE_FILE.test(entry.basename))
         .sort((left, right) => (left.type === right.type ? left.basename.localeCompare(right.basename, undefined, { numeric: true }) : left.type === 'directory' ? -1 : 1));
-      if (!visible.length) return [{ kind: 'message', label: 'No folders or videos here' }];
+      if (!visible.length) return [{ kind: 'message', label: 'No folders, videos or images here' }];
       return visible.map((entry) => ({ kind: 'entry', source, entry }));
     } catch (error) {
       return [{ kind: 'message', label: `Couldn't list ${path}: ${error.message}`, icon: 'error' }];

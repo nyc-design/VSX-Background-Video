@@ -10,8 +10,11 @@
 //
 // With no video open, or a paused one, nothing here runs: no timer, no animation frame, no
 // observer, and the AudioContext (if any) is suspended. Only message and storage listeners wait.
+// Background images (image-layers.js) add a timer only for an area that rotates.
 import { setSeeThrough } from './see-through.js';
 import { matchesShortcut, parseShortcut } from './shortcuts.js';
+import { areaRect, createAreaWatcher } from './areas.js';
+import { LAYERS_URL, createImageLayers } from './image-layers.js';
 import { DISPLAY_KEYS, PAGE_SOURCE, PANE_SOURCE, SKIP_BACK_SECONDS, SKIP_FORWARD_SECONDS, formatTime, isChildFrame, withoutCredentials } from './common.js';
 
 // The player engine and mediabunny (about 775 KB together) load with the first video, not with every editor window.
@@ -38,7 +41,6 @@ const SAVE_POSITION_MS = 5000;
 const STATUS_MS = 500;
 const SUBTITLE_MS = 100;
 const STATS_MS = 1000;
-const EDITOR_PART = '.monaco-workbench .part.editor';
 // The workbench gives each webview host iframe a URL with ?extensionId=<this id> (set by build.mjs).
 const EXTENSION_ID = __EXTENSION_ID__;
 
@@ -47,8 +49,11 @@ const positionKey = (url) => `background-video:position:${withoutCredentials(url
 // Exactly one surface shows the picture: the canvas, or a native player's own <video>.
 // Each native player gets a fresh <video>, because Safari can leave a reused one black after its
 // MediaSource is replaced (an H.264 film, then an HEVC one), while the sound plays on.
+// Behind the UI, a black backing under the video hides any background image in its area.
 const canvas = document.createElement('canvas');
 canvas.style.cssText = 'position:fixed;pointer-events:none;display:none;object-fit:cover;';
+const videoBacking = document.createElement('div');
+videoBacking.style.cssText = 'position:fixed;pointer-events:none;display:none;z-index:-1;background:#000;';
 let videoElement = null;
 const surfaces = () => (videoElement ? [canvas, videoElement] : [canvas]);
 const activeSurface = () => videoElement ?? canvas;
@@ -76,16 +81,18 @@ subtitleBox.style.cssText = 'position:fixed;pointer-events:none;z-index:99999;di
 const statsBox = document.createElement('div');
 statsBox.style.cssText = 'position:fixed;pointer-events:none;z-index:99999;display:none;padding:6px 8px;border-radius:4px;white-space:pre;'
   + 'font:11px ui-monospace,monospace;color:#fff;background:rgba(0,0,0,.7);';
-document.body.append(canvas, label, subtitleBox, statsBox);
+document.body.append(videoBacking, canvas, label, subtitleBox, statsBox);
+const images = createImageLayers();
 
 // How the page shows the video: the shared backgroundVideo.* settings, which the pane passes on.
 // The last ones seen are kept in localStorage, so a reload looks right before the pane has loaded.
+// layers are the background images (see image-layers.js).
 const DISPLAY_STORAGE_KEY = 'background-video:display';
-const view = { opacity: 0.4, volume: 1, fit: 'cover', area: 'fullscreen', seeThrough: true, subtitleLayer: 'video' };
+const view = { opacity: 0.4, volume: 1, fit: 'cover', area: 'fullscreen', seeThrough: true, subtitleLayer: 'video', layers: {} };
 let shortcuts = { togglePlay: 'Ctrl+Alt+P', skipForward: 'Ctrl+Alt+.', skipBack: 'Ctrl+Alt+,' };
 try {
   const cached = JSON.parse(localStorage.getItem(DISPLAY_STORAGE_KEY) ?? '{}');
-  for (const key of DISPLAY_KEYS) if (cached[key] !== undefined) view[key] = cached[key];
+  for (const key of [...DISPLAY_KEYS, 'layers']) if (cached[key] !== undefined) view[key] = cached[key];
   if (cached.shortcuts) shortcuts = cached.shortcuts;
 } catch {
   // Keep the defaults.
@@ -166,17 +173,23 @@ function syncPlayback() {
   }
 }
 
-// "over" draws the video above the UI at partial opacity, which works with any theme.
-// See-through draws it under the UI, and makes the theme's backgrounds transparent (see-through.js).
+// "over" draws the pictures above the UI at partial opacity, which works with any theme.
+// See-through draws them under the UI, and makes the theme's backgrounds transparent (see-through.js).
 function applyView() {
-  const behind = view.seeThrough && Boolean(player);
+  const imageAreas = images.update(view.layers, { opacity: view.opacity, fit: view.fit, behind: view.seeThrough });
+  const videoBehind = view.seeThrough && Boolean(player);
   for (const surface of surfaces()) {
     surface.style.opacity = String(view.opacity);
     surface.style.objectFit = view.fit;
-    surface.style.zIndex = behind ? '-1' : '99998';
+    surface.style.zIndex = view.seeThrough ? '-1' : '99998';
   }
+  videoBacking.style.display = videoBehind ? 'block' : 'none';
+  const behind = view.seeThrough && (Boolean(player) || imageAreas.size > 0);
   document.body.style.background = behind ? '#000' : '';
-  setSeeThrough(behind);
+  const covered = new Set(imageAreas);
+  if (player) covered.add(view.area);
+  setSeeThrough(behind, covered);
+  watchVideoArea(player ? new Set([view.area]) : new Set());
   // "video" paints subtitles in the video's layer at its opacity; "top" keeps them solid above the code.
   const withVideo = view.subtitleLayer === 'video';
   subtitleBox.style.zIndex = withVideo ? activeSurface().style.zIndex : '99999';
@@ -192,34 +205,19 @@ function showSubtitles() {
   subtitleBox.style.display = text ? 'block' : 'none';
 }
 
-// The editor part exists once the workbench has rendered, shortly after this script runs.
-let editorPart = document.querySelector(EDITOR_PART);
-if (!editorPart) {
-  const partObserver = new MutationObserver(() => {
-    editorPart = document.querySelector(EDITOR_PART);
-    if (!editorPart) return;
-    partObserver.disconnect();
-    if (player) resizeObserver.observe(editorPart);
-    layout();
-  });
-  partObserver.observe(document.body, { childList: true, subtree: true });
-}
-
-// The editor part or the whole window, in CSS pixels.
-function areaRect() {
-  return view.area === 'editor' && editorPart ? editorPart.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
-}
+// The video's area, or the whole window until the editor part has rendered.
+const videoRect = () => areaRect(view.area) ?? areaRect('fullscreen');
 
 // Positions the picture over the editor part or the whole window, and the label in that area's corner.
 // Styles are only written when the area moved, so an unchanged layout costs no restyle.
 let laidOut = '';
 function layout() {
-  const rect = areaRect();
+  const rect = videoRect();
   const key = `${rect.left},${rect.top},${rect.width},${rect.height},${view.fit}`;
   if (key === laidOut) return;
   laidOut = key;
   player?.resize({ rect, fit: view.fit });
-  for (const surface of surfaces()) Object.assign(surface.style, { left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px` });
+  for (const surface of [videoBacking, ...surfaces()]) Object.assign(surface.style, { left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px` });
   Object.assign(label.style, { right: `${window.innerWidth - rect.left - rect.width + 12}px`, bottom: `${window.innerHeight - rect.top - rect.height + 12}px` });
   Object.assign(subtitleBox.style, {
     left: `${rect.left + rect.width * 0.1}px`,
@@ -228,8 +226,8 @@ function layout() {
     fontSize: `${Math.min(44, Math.max(16, rect.height * 0.042))}px`,
   });
 }
-// The editor part changes size without a window resize (side bar, panel), so it is observed too.
-const resizeObserver = new ResizeObserver(() => layout());
+// Observes the video's area while a video is open (see applyView).
+const watchVideoArea = createAreaWatcher(() => layout());
 
 // Listeners that only matter while a video is open, removed when it closes.
 let playerListeners = null;
@@ -238,13 +236,10 @@ function watchPlayer(open) {
   if (!open) {
     playerListeners.abort();
     playerListeners = null;
-    resizeObserver.disconnect();
     return;
   }
   playerListeners = new AbortController();
   const { signal } = playerListeners;
-  resizeObserver.observe(document.documentElement);
-  if (editorPart) resizeObserver.observe(editorPart);
   window.addEventListener('keydown', runShortcut, { capture: true, signal });
   window.addEventListener('pagehide', savePosition, { signal });
   // requestAnimationFrame stops in a hidden tab while audio keeps going, so redraw from the current time on return.
@@ -392,7 +387,7 @@ async function open(url, authorization) {
       audio: audioOutput(),
       canvas,
       videoElement,
-      area: { rect: areaRect(), fit: view.fit },
+      area: { rect: videoRect(), fit: view.fit },
       signal,
       onError: fail,
       onChange: playbackChanged,
@@ -507,6 +502,7 @@ function runShortcut(event) {
 // to the other windows' pages: VS Code doesn't tell an open window about another window's
 // settings change.
 const currentDisplay = () => ({ ...Object.fromEntries(DISPLAY_KEYS.map((key) => [key, view[key]])), shortcuts });
+const sameValue = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 function applyDisplay(display, save = true) {
   let changed = false;
   for (const key of DISPLAY_KEYS) {
@@ -515,13 +511,17 @@ function applyDisplay(display, save = true) {
       changed = true;
     }
   }
-  if (display.shortcuts && JSON.stringify(display.shortcuts) !== JSON.stringify(shortcuts)) {
+  if (display.layers && !sameValue(display.layers, view.layers)) {
+    view.layers = display.layers;
+    changed = true;
+  }
+  if (display.shortcuts && !sameValue(display.shortcuts, shortcuts)) {
     shortcuts = display.shortcuts;
     parsedShortcuts = parseShortcuts();
     changed = true;
   }
   if (!changed) return;
-  if (save) localStorage.setItem(DISPLAY_STORAGE_KEY, JSON.stringify(currentDisplay()));
+  if (save) localStorage.setItem(DISPLAY_STORAGE_KEY, JSON.stringify({ ...currentDisplay(), layers: view.layers }));
   applyView();
   sendStatus();
 }
@@ -665,3 +665,8 @@ async function restoreSession() {
 
 applyView();
 restoreSession();
+// The images the extension last synced, which may be newer than this browser's cached copy.
+fetch(LAYERS_URL, { cache: 'no-cache' })
+  .then((response) => (response.ok ? response.json() : null))
+  .then((layers) => { if (layers) applyDisplay({ layers }); })
+  .catch(() => {});

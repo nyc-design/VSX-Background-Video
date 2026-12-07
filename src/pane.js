@@ -1,7 +1,8 @@
 // Player view (webview). The controls talk to the player in the workbench page with
 // postMessage: the webview is a cross-origin frame inside that page, and the page
-// answers with its time, duration and tracks. Display changes also go to the
+// answers with its time, duration and tracks. Display and image changes also go to the
 // extension, which saves them as settings and relays this window's commands here.
+// The extension downloads each image, and the layers it sends back go to the page with the display.
 import '@vscode-elements/elements/dist/vscode-checkbox/index.js';
 import '@vscode-elements/elements/dist/vscode-icon/index.js';
 import '@vscode-elements/elements/dist/vscode-label/index.js';
@@ -10,7 +11,7 @@ import '@vscode-elements/elements/dist/vscode-single-select/index.js';
 import '@vscode-elements/elements/dist/vscode-textfield/index.js';
 import '@vscode-elements/elements/dist/vscode-toolbar-button/index.js';
 import '@vscode-elements/elements/dist/vscode-toolbar-container/index.js';
-import { DISPLAY_KEYS, PAGE_SOURCE, PANE_SOURCE, PLAYER_NOT_RUNNING, SKIP_BACK_SECONDS, SKIP_FORWARD_SECONDS, formatTime, isChildFrame } from './common.js';
+import { DEFAULT_ROTATION_SECONDS, DISPLAY_KEYS, IMAGE_AREAS, PAGE_SOURCE, PANE_SOURCE, PLAYER_NOT_RUNNING, ROTATION_STOPS, SKIP_BACK_SECONDS, SKIP_FORWARD_SECONDS, formatInterval, formatTime, isChildFrame, rotationStopIndex } from './common.js';
 
 const vscode = acquireVsCodeApi();
 const element = (id) => document.getElementById(id);
@@ -168,8 +169,13 @@ function renderShortcuts() {
   }
 }
 
-// The page can't read VS Code settings, so the pane passes on the display ones.
-const displayOf = (settings) => ({ ...Object.fromEntries(DISPLAY_KEYS.map((key) => [key, settings[key]])), shortcuts: settings.shortcuts || {} });
+// The page can't read VS Code settings, so the pane passes on the display ones, and the background
+// image layers the extension last synced (layers is absent until the first sync finishes).
+const displayOf = (settings) => ({
+  ...Object.fromEntries(DISPLAY_KEYS.map((key) => [key, settings[key]])),
+  shortcuts: settings.shortcuts || {},
+  ...(settings.layers ? { layers: settings.layers } : {}),
+});
 
 // Shows display values in the controls, leaving alone the one being changed.
 function renderDisplay(display) {
@@ -197,6 +203,7 @@ function renderSettings(settings) {
   if (document.activeElement !== element('url') && !element('url').value) element('url').value = settings.url || '';
   shortcuts = settings.shortcuts || {};
   renderShortcuts();
+  renderImages();
   if (!status) renderDisplay(display);
 }
 
@@ -256,6 +263,73 @@ function renderStatus(next) {
   setIfChanged(element('status'), 'textContent', message);
   setIfChanged(element('status'), 'className', status.error ? 'status error' : 'status');
 }
+
+// The Images section edits one area's images at a time; which one is remembered across reloads of the pane.
+// Changes go to the extension, which saves backgroundVideo.images, downloads the images and sends back new settings.
+let imageArea = vscode.getState()?.imageArea ?? 'fullscreen';
+let renderedImages = '';
+// A typed URL stays in the field until the image is added, so a failed download doesn't lose it.
+let pendingImageUrl = '';
+const changeImages = (action, details) => toExtension({ type: 'image', action, area: imageArea, ...details });
+
+fillSelect(element('image-area'), Object.entries(IMAGE_AREAS));
+element('image-area').value = imageArea;
+element('image-area').addEventListener('change', (event) => {
+  imageArea = event.target.value;
+  vscode.setState({ ...vscode.getState(), imageArea });
+  renderImages();
+});
+const addTypedImage = () => {
+  pendingImageUrl = element('image-url').value.trim();
+  if (pendingImageUrl) changeImages('add', { url: pendingImageUrl });
+};
+element('image-form').addEventListener('submit', (event) => { event.preventDefault(); addTypedImage(); });
+element('add-image').addEventListener('click', addTypedImage);
+element('image-rotate').addEventListener('change', (event) => changeImages('rotate', { value: event.target.checked }));
+const showInterval = () => {
+  paintSlider(element('image-interval'));
+  setIfChanged(element('image-interval-value'), 'textContent', formatInterval(ROTATION_STOPS[Number(element('image-interval').value)]));
+};
+element('image-interval').addEventListener('input', showInterval);
+element('image-interval').addEventListener('change', () => changeImages('interval', { value: ROTATION_STOPS[Number(element('image-interval').value)] }));
+
+function imageRow(url, failure) {
+  const row = document.createElement('li');
+  const name = document.createElement('span');
+  name.className = failure ? 'name failed' : 'name';
+  name.textContent = fileName(url);
+  name.title = failure ? `${url}\nCouldn't load: ${failure.message}` : url;
+  const remove = document.createElement('vscode-toolbar-button');
+  remove.icon = 'close';
+  remove.label = remove.title = 'Remove image';
+  remove.addEventListener('click', () => changeImages('remove', { url }));
+  row.append(name, remove);
+  return row;
+}
+
+function renderImages() {
+  const group = lastSettings?.images?.[imageArea] ?? { urls: [], rotate: false, interval: DEFAULT_ROTATION_SECONDS };
+  const failures = lastSettings?.imageFailures ?? [];
+  if (pendingImageUrl && group.urls.includes(pendingImageUrl)) {
+    pendingImageUrl = '';
+    element('image-url').value = '';
+  }
+  const key = JSON.stringify([imageArea, group.urls, failures]);
+  if (key !== renderedImages) {
+    renderedImages = key;
+    const empty = document.createElement('li');
+    empty.className = 'empty';
+    empty.textContent = 'No images in this area';
+    element('image-list').replaceChildren(...(group.urls.length
+      ? group.urls.map((url) => imageRow(url, failures.find((failure) => failure.url === url)))
+      : [empty]));
+  }
+  setIfChanged(element('image-rotate'), 'checked', group.rotate);
+  setIfChanged(element('image-interval'), 'disabled', !group.rotate);
+  if (document.activeElement !== element('image-interval')) setIfChanged(element('image-interval'), 'value', String(rotationStopIndex(group.interval)));
+  showInterval();
+}
+renderImages();
 
 window.addEventListener('message', (event) => {
   const message = event.data;

@@ -3,7 +3,9 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { Library } = require('./library');
-const { DISPLAY_KEYS, PLAYER_NOT_RUNNING, SKIP_BACK_SECONDS, SKIP_FORWARD_SECONDS, withoutCredentials } = require('./common.js');
+const { ImageStore, compactGroups, imageUrlProblem, normalizeGroups } = require('./images.js');
+const { copyAtomically, listFiles, writeAtomically } = require('./files.js');
+const { DISPLAY_KEYS, IMAGE_AREAS, PLAYER_NOT_RUNNING, SKIP_BACK_SECONDS, SKIP_FORWARD_SECONDS, withoutCredentials } = require('./common.js');
 
 const BLOCK_START = '<!-- background-video-start -->';
 const BLOCK_END = '<!-- background-video-end -->';
@@ -13,33 +15,13 @@ const BLOCK_PATTERN = /<!-- background-video-start -->[\s\S]*?<!-- background-vi
 // workbench.html. The page's CSP allows same-origin scripts.
 const workbenchDir = () => path.join(vscode.env.appRoot, 'out', 'vs', 'code', 'browser', 'workbench');
 const playerDir = () => path.join(workbenchDir(), 'background-video');
+// The page loads background images from here (see src/images.js and src/image-layers.js).
+const imagesDir = () => path.join(workbenchDir(), 'background-video-images');
 
 // Lists what the installed player directory holds, e.g. { build: '3f9c…', files: ['player.js', 'chunk-XIJOMZF5.js'] }.
 const BUILD_FILE = '.build.json';
 // Set by Remove Player from Editor, so activation doesn't put the player back on the next start.
 const REMOVED_KEY = 'playerRemoved';
-
-function writeAtomically(file, content) {
-  const temporary = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(temporary, content);
-  fs.renameSync(temporary, file);
-}
-
-function copyAtomically(from, to) {
-  fs.mkdirSync(path.dirname(to), { recursive: true });
-  const temporary = `${to}.${process.pid}.tmp`;
-  fs.copyFileSync(from, temporary);
-  fs.renameSync(temporary, to);
-}
-
-// Relative paths of the files under directory, sorted, e.g. ['chunk-XIJOMZF5.js', 'player.js'].
-function listFiles(directory) {
-  if (!fs.existsSync(directory)) return [];
-  return fs.readdirSync(directory, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => path.relative(directory, path.join(entry.parentPath ?? entry.path, entry.name)))
-    .sort();
-}
 
 // A hash of the built player. The version alone misses a rebuild that keeps it, and then the
 // old files stay installed and the browser keeps serving its cached player.js.
@@ -96,6 +78,7 @@ function uninstallPlayer() {
   const cleaned = original.replace(BLOCK_PATTERN, '');
   if (cleaned !== original) writeAtomically(htmlFile, cleaned);
   fs.rmSync(playerDir(), { recursive: true, force: true });
+  fs.rmSync(imagesDir(), { recursive: true, force: true });
 }
 
 // "1:02:03", "2:03" or "123" to seconds; anything else, including "", to undefined.
@@ -148,7 +131,7 @@ async function reportErrors(action) {
     return await action();
   } catch (error) {
     console.error('background-video:', error);
-    vscode.window.showErrorMessage(`Background Video: ${error?.message ?? error}`);
+    vscode.window.showErrorMessage(`Background View: ${error?.message ?? error}`);
     return undefined;
   }
 }
@@ -169,9 +152,19 @@ function createPaneProvider(context, settings, handlers) {
     for (const resolve of relayAnswers.values()) resolve(answer);
     relayAnswers.clear();
   };
+  // layers is what the page draws, known once the images are downloaded; until then the page keeps its own copy.
   const postSettings = () => {
     const config = settings();
-    post({ type: 'settings', settings: Object.fromEntries(['url', 'shortcuts', ...DISPLAY_KEYS].map((key) => [key, config.get(key)])) });
+    const { layers, failures } = handlers.imageState();
+    post({
+      type: 'settings',
+      settings: {
+        ...Object.fromEntries(['url', 'shortcuts', ...DISPLAY_KEYS].map((key) => [key, config.get(key)])),
+        images: normalizeGroups(config.get('images')),
+        layers,
+        imageFailures: failures,
+      },
+    });
   };
   return {
     resolveWebviewView(webviewView) {
@@ -198,6 +191,7 @@ function createPaneProvider(context, settings, handlers) {
           relayAnswers.delete(message.id);
         }
         if (message.type === 'open') await handlers.open(String(message.url));
+        if (message.type === 'image') await handlers.changeImages(message);
         if (message.type === 'status') handlers.showStatus(message);
         if (message.type === 'setting' && DISPLAY_KEYS.includes(message.key)) {
           await settings().update(message.key, message.value, vscode.ConfigurationTarget.Global);
@@ -219,12 +213,12 @@ function createPaneProvider(context, settings, handlers) {
         if (!view) await vscode.commands.executeCommand('backgroundVideo.pane.focus');
         await settleWithin(PANE_WAIT_MS, undefined, (resolve) => waitingForReady.push(resolve));
       }
-      if (!ready) throw new Error('the Player pane didn\'t open, so this window\'s player can\'t be reached. Open the Background Video side bar and try again.');
+      if (!ready) throw new Error('the Player pane didn\'t open, so this window\'s player can\'t be reached. Open the Background View side bar and try again.');
       const id = nextRelayId++;
       const answer = await settleWithin(RELAY_ANSWER_MS, { ok: false }, (resolve) => {
         relayAnswers.set(id, resolve);
         Promise.resolve(post({ type: 'relay', id, action, value })).then((delivered) => {
-          if (!delivered) resolve({ ok: false, error: 'the Player pane didn\'t take the command. Open the Background Video side bar and try again.' });
+          if (!delivered) resolve({ ok: false, error: 'the Player pane didn\'t take the command. Open the Background View side bar and try again.' });
         }, () => resolve({ ok: false }));
       });
       relayAnswers.delete(id);
@@ -241,16 +235,83 @@ function activate(context) {
   statusBar.command = 'backgroundVideo.togglePlay';
   context.subscriptions.push(statusBar);
 
+  // Opening a video or adding an image after Remove Player from Editor puts the player back.
+  async function restorePlayer() {
+    if (!context.globalState.get(REMOVED_KEY)) return;
+    await context.globalState.update(REMOVED_KEY, false);
+    installAndOfferReload();
+  }
+
+  const imageStore = new ImageStore(imagesDir, (url) => library.authorizationFor(url));
+  // The last sync's result: the page's layers and the images that failed to download.
+  let imageState = { layers: undefined, failures: [] };
+  let imageSync = Promise.resolve();
+  // Downloads what backgroundVideo.images needs, then sends the layers to this window's page through
+  // the pane. Syncs run one at a time, so a second change waits for the first to finish.
+  const syncImages = () => {
+    imageSync = imageSync.then(() => reportErrors(async () => {
+      const result = await imageStore.sync(normalizeGroups(settings().get('images')));
+      const known = new Set(imageState.failures.map((failure) => failure.url));
+      const fresh = result.failures.filter((failure) => !known.has(failure.url));
+      imageState = result;
+      pane.postSettings();
+      if (fresh.length) {
+        const list = fresh.map((failure) => `${failure.url} (${failure.message})`).join('; ');
+        vscode.window.showWarningMessage(`Background View couldn't load ${fresh.length === 1 ? 'an image' : `${fresh.length} images`}: ${list}`);
+      }
+    }));
+    return imageSync;
+  };
+  // Each change reads the groups after the previous change is saved, so two quick changes (Rotate,
+  // then the interval) don't both start from the same old settings and lose the first.
+  let groupUpdates = Promise.resolve();
+  function updateGroups(change) {
+    const update = groupUpdates.then(async () => {
+      const groups = normalizeGroups(settings().get('images'));
+      change(groups);
+      await settings().update('images', compactGroups(groups), vscode.ConfigurationTarget.Global);
+    });
+    groupUpdates = update.catch(() => {});
+    return update;
+  }
+  // Downloads the image before saving it, so a URL that isn't an image is refused at once.
+  async function addImage(url, area) {
+    const problem = imageUrlProblem(url);
+    if (problem) throw new Error(`${problem}.`);
+    const where = area ?? (await vscode.window.showQuickPick(
+      Object.entries(IMAGE_AREAS).map(([value, label]) => ({ label, value })),
+      { title: 'Add Background Image', placeHolder: 'Where should the image go?' },
+    ))?.value;
+    if (!where) return;
+    await restorePlayer();
+    const address = String(url).trim();
+    await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: 'Background View: downloading the image' },
+      () => imageStore.ensure(address),
+    );
+    await updateGroups((groups) => {
+      if (!groups[where].urls.includes(address)) groups[where].urls.push(address);
+    });
+  }
+
   const handlers = {
     async open(url) {
       const request = await playRequest(String(url ?? '').trim(), library);
-      // Opening a video after Remove Player from Editor puts the player back.
-      if (request.url && context.globalState.get(REMOVED_KEY)) {
-        await context.globalState.update(REMOVED_KEY, false);
-        installAndOfferReload();
-      }
+      if (request.url) await restorePlayer();
       await pane.relay('open', request);
     },
+    // The pane's Images controls, e.g. { action: 'remove', area: 'editor', url }.
+    async changeImages({ action, area, url, value }) {
+      if (!Object.hasOwn(IMAGE_AREAS, area)) return;
+      if (action === 'add') return addImage(url, area);
+      await updateGroups((groups) => {
+        const group = groups[area];
+        if (action === 'remove') group.urls = group.urls.filter((existing) => existing !== url);
+        if (action === 'rotate') group.rotate = Boolean(value);
+        if (action === 'interval') group.interval = Number(value);
+      });
+    },
+    imageState: () => imageState,
     // The pane passes on this window's player status, e.g. { url, paused }.
     showStatus(status) {
       if (!status.url) return statusBar.hide();
@@ -288,6 +349,15 @@ function activate(context) {
     if (seconds !== undefined) await pane.relay('seek', seconds);
   });
   register('backgroundVideo.close', () => pane.relay('close'));
+  register('backgroundVideo.addImage', async (url, area) => {
+    const address = url ?? (await vscode.window.showInputBox({
+      title: 'Add Background Image',
+      prompt: 'Image URL (PNG, JPEG, GIF, WebP, AVIF or BMP). For a password-protected server, add it to the Library and pick the image there.',
+      ignoreFocusOut: true,
+      validateInput: imageUrlProblem,
+    }));
+    if (address) await addImage(address, area);
+  });
   register('backgroundVideo.addSource', () => library.addSource());
   register('backgroundVideo.removeSource', (node) => library.removeSource(node));
   register('backgroundVideo.refreshLibrary', () => library.refresh());
@@ -298,15 +368,18 @@ function activate(context) {
     // requiring a reload. A pane that isn't open has no player to stop in this window.
     const stopped = pane.isReady() && (await pane.relay('close').then(() => true, () => false));
     const message = stopped
-      ? 'Background Video was removed from the editor and its video stopped. Reload to unload the player too. Opening a video adds it back.'
-      : 'Background Video was removed from the editor. Reload to finish. Opening a video adds it back.';
+      ? 'Background View was removed from the editor and its video stopped. Reload to unload the player and images too. Opening a video or adding an image adds it back.'
+      : 'Background View was removed from the editor. Reload to finish. Opening a video or adding an image adds it back.';
     const choice = await vscode.window.showInformationMessage(message, 'Reload');
     if (choice) vscode.commands.executeCommand('workbench.action.reloadWindow');
   });
 
   context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((event) => {
     if (event.affectsConfiguration('backgroundVideo.webdavSources')) library.refresh();
-    if (event.affectsConfiguration('backgroundVideo')) pane.postSettings();
+    // A new source's password may fix an image that failed, so sources resync the images too.
+    if (event.affectsConfiguration('backgroundVideo.images') || event.affectsConfiguration('backgroundVideo.webdavSources')) {
+      if (!context.globalState.get(REMOVED_KEY)) syncImages();
+    } else if (event.affectsConfiguration('backgroundVideo')) pane.postSettings();
   }));
 
   function installAndOfferReload() {
@@ -314,16 +387,19 @@ function activate(context) {
     try {
       changed = installPlayer(context);
     } catch (error) {
-      vscode.window.showErrorMessage(`Background Video could not install its player into ${workbenchDir()}: ${error.message}`);
+      vscode.window.showErrorMessage(`Background View could not install its player into ${workbenchDir()}: ${error.message}`);
       return;
     }
     if (changed) {
-      vscode.window.showInformationMessage('Background Video was added to the editor. Reload to start it.', 'Reload').then((choice) => {
+      vscode.window.showInformationMessage('Background View was added to the editor. Reload to start it.', 'Reload').then((choice) => {
         if (choice) vscode.commands.executeCommand('workbench.action.reloadWindow');
       });
     }
   }
-  if (!context.globalState.get(REMOVED_KEY)) installAndOfferReload();
+  if (!context.globalState.get(REMOVED_KEY)) {
+    installAndOfferReload();
+    syncImages();
+  }
 }
 
 module.exports = { activate, deactivate() {}, installPlayer, uninstallPlayer, playRequest, parseTime, createPaneProvider };

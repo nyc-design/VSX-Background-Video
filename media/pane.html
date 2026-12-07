@@ -7,8 +7,8 @@
   <link rel="stylesheet" href="{{style}}">
 </head>
 <body>
-  <form id="open-form">
-    <vscode-textfield id="url" placeholder="Video URL (.mkv, .mp4)">
+  <form id="open-form" class="field-form">
+    <vscode-textfield id="url" class="field" placeholder="Video URL (.mkv, .mp4)">
       <vscode-icon slot="content-after" id="open" name="play-circle" action-icon label="Open URL" title="Open URL"></vscode-icon>
     </vscode-textfield>
   </form>
@@ -32,13 +32,13 @@
       <vscode-label for="opacity">Opacity <span id="opacity-value" class="value"></span></vscode-label>
       <input id="opacity" class="slider" type="range" min="0" max="1" step="0.01">
       <vscode-checkbox id="see-through" label="See-through UI"></vscode-checkbox>
-      <div class="help">Draws the video behind the UI and clears the theme's backgrounds.</div>
+      <div class="help">Draws the video and images behind the UI and clears the theme's backgrounds.</div>
       <vscode-label for="fit">Fit</vscode-label>
       <vscode-single-select id="fit">
         <vscode-option value="cover">Cover (fill, crop edges)</vscode-option>
         <vscode-option value="contain">Contain (whole frame)</vscode-option>
       </vscode-single-select>
-      <vscode-label for="area">Area</vscode-label>
+      <vscode-label for="area">Video area</vscode-label>
       <vscode-single-select id="area">
         <vscode-option value="fullscreen">Full window</vscode-option>
         <vscode-option value="editor">Editor only</vscode-option>
@@ -68,6 +68,24 @@
         <vscode-option value="top">Above the code (solid)</vscode-option>
       </vscode-single-select>
       <div class="help">Text subtitles inside MKV files, shown as plain text. Image subtitles (PGS) aren't supported yet.</div>
+    </div>
+  </details>
+
+  <details class="section" open>
+    <summary><span class="codicon codicon-chevron-right"></span>Images</summary>
+    <div class="group">
+      <vscode-label for="image-area">Area</vscode-label>
+      <vscode-single-select id="image-area"></vscode-single-select>
+      <form id="image-form" class="field-form">
+        <vscode-textfield id="image-url" class="field" placeholder="Image URL (.jpg, .png, .webp, .gif)">
+          <vscode-icon slot="content-after" id="add-image" name="add" action-icon label="Add image" title="Add image"></vscode-icon>
+        </vscode-textfield>
+      </form>
+      <ul id="image-list" class="image-list"></ul>
+      <vscode-checkbox id="image-rotate" label="Rotate through the images"></vscode-checkbox>
+      <vscode-label for="image-interval">Every <span id="image-interval-value" class="value"></span></vscode-label>
+      <input id="image-interval" class="slider" type="range" min="0" max="8" step="1" value="4">
+      <div class="help">Click an image in the Library to add it from WebDAV. Every window shows the same images; a video covers the images in its area.</div>
     </div>
   </details>
 

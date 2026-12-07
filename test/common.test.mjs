@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createWakeup, formatTime, isChildFrame, withoutCredentials } from '../src/common.js';
+import { ROTATION_STOPS, createWakeup, formatInterval, formatTime, isChildFrame, rotationStopIndex, withoutCredentials } from '../src/common.js';
 import { matchesShortcut, parseShortcut } from '../src/shortcuts.js';
-import { seeThroughDeclarations } from '../src/see-through.js';
+import { seeThroughDeclarations, uncoveredPartRules } from '../src/see-through.js';
 
 test('formatTime shows hours only when there are some', () => {
   assert.equal(formatTime(125), '2:05');
@@ -61,4 +61,30 @@ test('see-through clears the shell, keeps overlays at 60% and leaves other color
   // Fixed colors replace the theme's, once.
   assert.equal(css.match(/--vscode-tab-activeBackground:/g).length, 1);
   assert.match(css, /--vscode-tab-activeBackground: #ffffff14 !important;/);
+});
+
+test('rotation intervals read naturally and the slider snaps to the nearest stop', () => {
+  assert.deepEqual([10, 120, 900, 3600].map(formatInterval), ['10 s', '2 min', '15 min', '1 h']);
+  assert.equal(ROTATION_STOPS[rotationStopIndex(290)], 300);
+  assert.equal(ROTATION_STOPS[rotationStopIndex(5)], 10);
+  assert.equal(ROTATION_STOPS[rotationStopIndex(99999)], 3600);
+});
+
+const THEME = [
+  ['--vscode-editor-background', '#1e1e1e'],
+  ['--vscode-sideBar-background', '#252526'],
+  ['--vscode-panel-background', '#1f1f1f'],
+];
+
+test('parts with no picture under them keep the theme\'s color', () => {
+  const rules = uncoveredPartRules(THEME, new Set(['sidebar']));
+  assert.match(rules, /\.part\.editor \{[^}]* background-color: #1e1e1e !important; \}/);
+  assert.match(rules, /\.part\.auxiliarybar \{[^}]* background-color: #252526 !important; \}/);
+  // VS Code paints a floating panel from --vscode-panel-background, so the part gets the theme's value back.
+  assert.match(rules, /\.part\.panel \{[^}]*--vscode-panel-background: #1f1f1f !important;[^}]* background-color: #1f1f1f !important; \}/);
+  assert.doesNotMatch(rules, /\.part\.sidebar /);
+});
+
+test('a full-window picture leaves every part see-through', () => {
+  assert.equal(uncoveredPartRules(THEME, new Set(['fullscreen', 'editor'])), '');
 });

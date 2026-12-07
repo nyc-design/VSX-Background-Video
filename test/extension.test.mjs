@@ -132,7 +132,7 @@ function fakeView({ delivered = true } = {}) {
 
 function paneProvider() {
   const context = { ...fakeContext(), extensionPath: repoRoot, extensionUri: repoRoot };
-  return extension.createPaneProvider(context, () => ({ get: () => undefined }), { open() {}, showStatus() {} });
+  return extension.createPaneProvider(context, () => ({ get: () => undefined }), { open() {}, showStatus() {}, imageState: () => ({ failures: [] }) });
 }
 
 test('a relayed command waits for the pane\'s script and resolves when the pane has passed it on', async () => {

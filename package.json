@@ -1,8 +1,8 @@
 {
   "name": "background-video",
-  "displayName": "Background Video",
-  "description": "Plays a video (including MKV) behind the editor in code-server and VS Code Web.",
-  "version": "0.6.0",
+  "displayName": "Background View",
+  "description": "Plays a video (including MKV) or shows images behind the editor in code-server and VS Code Web.",
+  "version": "0.7.0",
   "publisher": "nyc-design",
   "license": "MIT",
   "repository": {
@@ -33,7 +33,7 @@
       "activitybar": [
         {
           "id": "backgroundVideo",
-          "title": "Background Video",
+          "title": "Background View",
           "icon": "media/icon.svg"
         }
       ]
@@ -54,7 +54,7 @@
     "viewsWelcome": [
       {
         "view": "backgroundVideo.library",
-        "contents": "Browse a WebDAV server and play a video from it.\n[Add WebDAV Source](command:backgroundVideo.addSource)"
+        "contents": "Browse a WebDAV server for videos and images.\n[Add WebDAV Source](command:backgroundVideo.addSource)"
       }
     ],
     "menus": {
@@ -92,69 +92,75 @@
       {
         "command": "backgroundVideo.open",
         "title": "Open URL",
-        "category": "Background Video"
+        "category": "Background View"
       },
       {
         "command": "backgroundVideo.togglePlay",
         "title": "Play/Pause",
-        "category": "Background Video"
+        "category": "Background View"
       },
       {
         "command": "backgroundVideo.skipForward",
         "title": "Skip Forward 30 Seconds",
-        "category": "Background Video"
+        "category": "Background View"
       },
       {
         "command": "backgroundVideo.skipBack",
         "title": "Skip Back 10 Seconds",
-        "category": "Background Video"
+        "category": "Background View"
       },
       {
         "command": "backgroundVideo.seek",
         "title": "Go to Time",
-        "category": "Background Video"
+        "category": "Background View"
       },
       {
         "command": "backgroundVideo.nextAudioTrack",
         "title": "Next Audio Track",
-        "category": "Background Video"
+        "category": "Background View"
       },
       {
         "command": "backgroundVideo.close",
         "title": "Close Video",
-        "category": "Background Video"
+        "category": "Background View"
       },
       {
         "command": "backgroundVideo.playUrl",
         "title": "Play",
-        "category": "Background Video"
+        "category": "Background View"
+      },
+      {
+        "command": "backgroundVideo.addImage",
+        "title": "Add Background Image",
+        "category": "Background View",
+        "icon": "$(add)"
       },
       {
         "command": "backgroundVideo.addSource",
         "title": "Add WebDAV Source",
-        "category": "Background Video",
+        "category": "Background View",
         "icon": "$(add)"
       },
       {
         "command": "backgroundVideo.refreshLibrary",
         "title": "Refresh Library",
-        "category": "Background Video",
+        "category": "Background View",
         "icon": "$(refresh)"
       },
       {
         "command": "backgroundVideo.removeSource",
         "title": "Remove Source",
-        "category": "Background Video",
+        "category": "Background View",
         "icon": "$(close)"
       },
       {
         "command": "backgroundVideo.uninstall",
         "title": "Remove Player from Editor",
-        "category": "Background Video"
+        "category": "Background View"
       }
     ],
     "configuration": {
-      "title": "Background Video",
+      "title": "Background View",
       "properties": {
         "backgroundVideo.url": {
           "type": "string",
@@ -197,12 +203,12 @@
           "default": 0.4,
           "minimum": 0,
           "maximum": 1,
-          "description": "Video opacity. With See-through UI on, the video is behind the UI and this is its brightness; otherwise it's drawn over the UI, so keep it low enough to read code."
+          "description": "Opacity of the video and images. With See-through UI on, they are behind the UI and this is their brightness; otherwise they are drawn over the UI, so keep it low enough to read code."
         },
         "backgroundVideo.seeThrough": {
           "type": "boolean",
           "default": true,
-          "description": "While a video is open, draw it behind the UI and make the theme's background colors transparent (CSS in the page only; no settings are changed). Syntax colors stay the theme's."
+          "description": "While a video or image shows, draw it behind the UI and make the theme's background colors transparent (CSS in the page only; no settings are changed). Syntax colors stay the theme's."
         },
         "backgroundVideo.fit": {
           "type": "string",
@@ -211,7 +217,7 @@
             "contain"
           ],
           "default": "cover",
-          "description": "cover fills the area and crops; contain shows the whole frame."
+          "description": "cover fills the area and crops; contain shows the whole picture."
         },
         "backgroundVideo.subtitleLayer": {
           "type": "string",
@@ -225,6 +231,44 @@
           ],
           "default": "video",
           "description": "Where subtitles are drawn."
+        },
+        "backgroundVideo.images": {
+          "type": "object",
+          "default": {},
+          "propertyNames": {
+            "enum": [
+              "fullscreen",
+              "editor",
+              "sidebar",
+              "auxiliarybar",
+              "panel"
+            ]
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "urls": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Image URLs (PNG, JPEG, GIF, WebP, AVIF or BMP). A URL under a Library source is downloaded with its credentials."
+              },
+              "rotate": {
+                "type": "boolean",
+                "default": false,
+                "description": "Show the images one at a time, changing every interval seconds."
+              },
+              "interval": {
+                "type": "number",
+                "default": 300,
+                "minimum": 10,
+                "description": "Seconds between images while rotating."
+              }
+            },
+            "additionalProperties": false
+          },
+          "markdownDescription": "Background images for each area: `fullscreen`, `editor`, `sidebar`, `auxiliarybar` (secondary side bar) and `panel`. Edit them in the Player pane's **Images** section or add one from the Library. The extension downloads each image next to the player, so every window shows them without CORS."
         },
         "backgroundVideo.webdavSources": {
           "type": "array",
@@ -247,7 +291,7 @@
               "url"
             ]
           },
-          "markdownDescription": "WebDAV servers shown in the Library view. Add them with **Background Video: Add WebDAV Source**; passwords are kept in the editor's secret storage, not here."
+          "markdownDescription": "WebDAV servers shown in the Library view. Add them with **Background View: Add WebDAV Source**; passwords are kept in the editor's secret storage, not here."
         },
         "backgroundVideo.volume": {
           "type": "number",
@@ -272,6 +316,7 @@
     "@vscode/codicons": "^0.0.45",
     "@wasm-audio-decoders/flac": "^0.2.12",
     "esbuild": "^0.25.0",
+    "file-type": "^22.3.0",
     "mediabunny": "^1.66.5",
     "opus-decoder": "^0.7.12",
     "webdav": "^5.12.0"

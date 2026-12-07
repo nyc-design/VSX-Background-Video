@@ -165,8 +165,35 @@ function updateEditorKey(variables) {
 // Rebuilds the page's see-through stylesheet from the current theme.
 function applyTheme() {
   const variables = themeVariables(themeStyle());
-  seeThroughStyle.textContent = `.monaco-workbench {${seeThroughDeclarations(variables)}}\n${SEE_THROUGH_RULES}`;
+  seeThroughStyle.textContent = `.monaco-workbench {${seeThroughDeclarations(variables)}}\n${SEE_THROUGH_RULES}\n${uncoveredPartRules(variables, coveredAreas)}`;
   updateEditorKey(variables);
+}
+
+// Each workbench part with the theme color that fills it. A part with no picture under it (the editor
+// while only the side bar has an image, say) is filled with that color, so it looks as it does without
+// See-through instead of showing the page's black backing. The part also gets the theme's own surface
+// variables back, because VS Code paints some parts from them with more specific rules
+// (.monaco-workbench.floating-panels .part.panel, say).
+const PART_COLORS = {
+  editor: 'editor.background',
+  sidebar: 'sideBar.background',
+  auxiliarybar: 'sideBar.background',
+  panel: 'panel.background',
+  activitybar: 'activityBar.background',
+  statusbar: 'statusBar.background',
+  titlebar: 'titleBar.activeBackground',
+};
+export function uncoveredPartRules(variables, covered) {
+  if (covered.has('fullscreen')) return '';
+  const theme = new Map(variables);
+  const surfaces = variables
+    .filter(([name]) => SURFACE_VARIABLES.has(name))
+    .map(([name, value]) => `${name}: ${value} !important;`)
+    .join(' ');
+  return Object.entries(PART_COLORS)
+    .filter(([part, key]) => !covered.has(part) && theme.has(variableOf(key)))
+    .map(([part, key]) => `.monaco-workbench .part.${part} { ${surfaces} background-color: ${theme.get(variableOf(key))} !important; }`)
+    .join('\n');
 }
 
 // Webviews (extension panes such as this one, Pokechi or VS Code Pokémon) get the theme as
@@ -227,17 +254,38 @@ function watchWebviews(signal) {
   for (const host of document.querySelectorAll('iframe.webview')) watchHost(host);
 }
 
+// Watches the theme's <style> for theme changes. Cached pictures can turn see-through on before
+// VS Code writes that <style>, so until it appears the page waits for it in <head>.
+function observeTheme(signal) {
+  const observe = (style) => themeObserver.observe(style, { childList: true, characterData: true, subtree: true });
+  const style = themeStyle();
+  if (style) return observe(style);
+  const waiting = new MutationObserver(() => {
+    const found = themeStyle();
+    if (!found) return;
+    waiting.disconnect();
+    applyTheme();
+    observe(found);
+  });
+  waiting.observe(document.head, { childList: true, subtree: true, characterData: true });
+  signal.addEventListener('abort', () => waiting.disconnect(), { once: true });
+}
+
 // Aborted when see-through turns off, which removes the webview listeners.
 let watching = null;
+// The areas with a picture under them, e.g. Set { 'editor', 'sidebar' } or Set { 'fullscreen' }.
+let coveredAreas = new Set(['fullscreen']);
 
-export function setSeeThrough(enabled) {
+export function setSeeThrough(enabled, covered = new Set(['fullscreen'])) {
+  const coveredChanged = [...covered].sort().join() !== [...coveredAreas].sort().join();
+  coveredAreas = new Set(covered);
+  if (enabled && watching && coveredChanged) applyTheme();
   if (enabled === Boolean(watching)) return;
   if (enabled) {
     if (!seeThroughStyle) createElements();
     watching = new AbortController();
     applyTheme();
-    const theme = themeStyle();
-    if (theme) themeObserver.observe(theme, { childList: true, characterData: true, subtree: true });
+    observeTheme(watching.signal);
     watchWebviews(watching.signal);
   } else {
     watching.abort();

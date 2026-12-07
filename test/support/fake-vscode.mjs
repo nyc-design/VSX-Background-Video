@@ -12,6 +12,8 @@ export function resetState(overrides = {}) {
     failConfigUpdate: false,
     secrets: new Map(),
     inputs: [],
+    quickPicks: [],
+    configListeners: [],
     warningChoice: undefined,
     warnings: [],
     infos: [],
@@ -49,6 +51,7 @@ const vscode = {
   },
   TreeItemCollapsibleState: { None: 0, Collapsed: 1 },
   ConfigurationTarget: { Global: 1 },
+  ProgressLocation: { Notification: 15 },
   StatusBarAlignment: { Right: 2 },
   Uri: { joinPath: (base, ...parts) => ({ toString: () => [String(base), ...parts].join('/') }) },
   env: {
@@ -62,12 +65,23 @@ const vscode = {
       async update(key, value) {
         if (state.failConfigUpdate) throw new Error('Unable to write into user settings');
         state.config[key] = value;
+        const changed = `backgroundVideo.${key}`;
+        for (const listener of state.configListeners) listener({ affectsConfiguration: (section) => changed === section || changed.startsWith(`${section}.`) });
       },
     }),
-    onDidChangeConfiguration: () => ({ dispose() {} }),
+    onDidChangeConfiguration(listener) {
+      state.configListeners.push(listener);
+      return { dispose() {} };
+    },
   },
   window: {
     showInputBox: async () => state.inputs.shift(),
+    // Picks the item whose value is next in state.quickPicks, or cancels.
+    async showQuickPick(items) {
+      const value = state.quickPicks.shift();
+      return items.find((item) => item.value === value);
+    },
+    withProgress: (options, task) => task(),
     async showWarningMessage(...args) {
       state.warnings.push(args);
       return state.warningChoice;

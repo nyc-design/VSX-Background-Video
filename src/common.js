@@ -10,6 +10,35 @@ export const DISPLAY_KEYS = ['opacity', 'volume', 'fit', 'area', 'seeThrough', '
 export const SKIP_FORWARD_SECONDS = 30;
 export const SKIP_BACK_SECONDS = 10;
 
+// The areas that can hold background images, bottom layer first, with their names in the pane.
+// The video's area (backgroundVideo.area) is one of the first two.
+export const IMAGE_AREAS = {
+  fullscreen: 'Full window',
+  editor: 'Editor',
+  sidebar: 'Side bar',
+  auxiliarybar: 'Secondary side bar',
+  panel: 'Panel',
+};
+// The rotation intervals the pane's slider steps through, in seconds.
+export const ROTATION_STOPS = [10, 30, 60, 120, 300, 600, 900, 1800, 3600];
+export const DEFAULT_ROTATION_SECONDS = 300;
+
+// 45 → "45 s", 300 → "5 min", 3600 → "1 h".
+export function formatInterval(seconds) {
+  if (seconds < 60) return `${seconds} s`;
+  if (seconds < 3600) return `${Math.round(seconds / 60)} min`;
+  return `${Math.round(seconds / 3600)} h`;
+}
+
+// The slider position of the stop nearest to seconds, e.g. 290 → 4 (300 s).
+export function rotationStopIndex(seconds) {
+  let nearest = 0;
+  for (let index = 1; index < ROTATION_STOPS.length; index += 1) {
+    if (Math.abs(ROTATION_STOPS[index] - seconds) < Math.abs(ROTATION_STOPS[nearest] - seconds)) nearest = index;
+  }
+  return nearest;
+}
+
 // 3725 → "1:02:05", 125 → "2:05".
 export function formatTime(seconds) {
   const whole = Math.max(0, Math.floor(seconds || 0));
