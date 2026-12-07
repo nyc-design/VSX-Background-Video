@@ -359,6 +359,38 @@ function areaRect() {
   return area ? area.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
 }
 
+// While the page scrolls, the <video> is swapped for a still copy of its current frame on the canvas.
+// Each new video frame makes macOS redraw the whole window, and on top of scrolling that doubles the
+// GPU load (measured in Safari: about 28% scrolling over a paused film, 55% over a playing one), so
+// scrolling misses screen refreshes. The hidden <video> keeps playing, so it is in sync on return.
+const HOLD_AFTER_SCROLL_MS = 400;
+let holdTimer = 0;
+function holdPicture() {
+  if (!player || player.usesCanvas || !player.playing || !videoElement.videoWidth) return;
+  clearTimeout(holdTimer);
+  holdTimer = setTimeout(releasePicture, HOLD_AFTER_SCROLL_MS);
+  if (videoElement.style.visibility === 'hidden') return;
+  // One CSS pixel per video pixel at most: a still, dimmed background needs no more.
+  const rect = videoElement.getBoundingClientRect();
+  const scale = Math.min(1, rect.width / videoElement.videoWidth, rect.height / videoElement.videoHeight) || 1;
+  canvas.width = Math.round(videoElement.videoWidth * scale);
+  canvas.height = Math.round(videoElement.videoHeight * scale);
+  try {
+    drawingContext.drawImage(videoElement, 0, 0, canvas.width, canvas.height);
+  } catch {
+    return;
+  }
+  canvas.style.display = 'block';
+  videoElement.style.visibility = 'hidden';
+}
+function releasePicture() {
+  clearTimeout(holdTimer);
+  if (videoElement.style.visibility !== 'hidden') return;
+  videoElement.style.visibility = '';
+  canvas.style.display = 'none';
+}
+window.addEventListener('wheel', holdPicture, { capture: true, passive: true });
+
 // Positions the picture over the editor part or the whole window, and the label in that area's corner.
 // Styles are only written when the area moved, so an unchanged layout costs no restyle.
 let laidOut = '';

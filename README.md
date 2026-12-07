@@ -81,6 +81,7 @@ The editor's CSP only allows `https:` URLs from other origins.
   code-server doesn't reload a `settings.json` edited outside the editor, so a hand edit applies after a reload.
 - The `<video>` path buffers 20 seconds ahead. It removes played video only up to a key frame whose group has fully played, because Media Source Extensions also removes every frame that depends on a removed one. A time-based cut in a film with 10-second groups would remove the group being shown. The canvas path reads up to 30 seconds (at most 96 MB) ahead over two parallel range requests and decodes a few frames ahead, into a canvas no larger than the screen.
   **Show playback stats** overlays the path in use, how far ahead it has buffered, dropped frames, and (for `<video>`) how far the picture is from the sound.
+- While the page scrolls, the `<video>` is hidden behind a still copy of its current frame, and shows again 0.4 s after scrolling stops. Every new video frame makes macOS redraw the whole window; on a MacBook in Safari, scrolling over a playing film used twice the GPU of scrolling over a paused one and missed screen refreshes. The hidden `<video>` keeps playing, so it is still in sync with the sound.
 - FLAC and Opus with more than two channels (5.1, 7.1) are decoded in a Web Worker by [`@wasm-audio-decoders/flac`](https://github.com/eshaz/wasm-audio-decoders) and [`opus-decoder`](https://github.com/eshaz/wasm-audio-decoders), because WebCodecs in Safari decodes neither.
 - **Background Video: Remove Player from Editor** removes the tag and the folder.
 
