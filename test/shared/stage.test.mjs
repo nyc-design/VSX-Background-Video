@@ -6,8 +6,26 @@ const calls = [];
 mock.module(new URL('../../shared/page/see-through.js', import.meta.url).href, {
   namedExports: { setSeeThrough: (enabled, covered = new Set()) => calls.push([enabled, [...covered].sort()]) },
 });
-globalThis.document = { body: { style: { background: '' } } };
+
+// Just enough page for the stage: its listeners, localStorage, and the root's classes.
+const listeners = {};
+const storage = new Map();
+const element = () => ({ style: {}, setAttribute() {}, remove() {} });
+const rootClasses = new Set();
+globalThis.window = { addEventListener: (type, listener) => { (listeners[type] ??= []).push(listener); } };
+globalThis.localStorage = { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) };
+globalThis.document = {
+  head: { append() {} },
+  body: { style: { background: '' }, append() {} },
+  createElement: element,
+  documentElement: { classList: { toggle: (name, on) => (on ? rootClasses.add(name) : rootClasses.delete(name)), remove: (name) => rootClasses.delete(name) } },
+};
 const { joinStage } = await import('../../shared/page/stage.js');
+
+const press = (code, modifiers = {}) => {
+  const event = { code, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, preventDefault() {}, stopImmediatePropagation() {}, ...modifiers };
+  for (const listener of listeners.keydown) listener(event);
+};
 
 test('the stage merges what the video and the images cover', () => {
   const video = joinStage('video');
@@ -23,4 +41,25 @@ test('the stage merges what the video and the images cover', () => {
   images.update({ behind: false, covered: new Set() });
   assert.deepEqual(calls.at(-1), [false, []]);
   assert.equal(document.body.style.background, '');
+});
+
+test('Ctrl+Alt+H hides every picture and the see-through, remembers it, and shows them again', () => {
+  const images = joinStage('images');
+  images.update({ behind: true, covered: new Set(['editor']) });
+  press('KeyH', { ctrlKey: true, shiftKey: true });
+  assert.equal(rootClasses.size, 0, 'other modifiers do nothing');
+
+  press('KeyH', { ctrlKey: true, altKey: true });
+  assert.deepEqual(calls.at(-1), [false, []]);
+  assert.equal(document.body.style.background, '');
+  assert.ok(rootClasses.has('background-view-hidden'));
+  assert.equal(storage.get('background-view:hidden'), '1');
+  // Still hidden after a script's next update.
+  images.update({ behind: true, covered: new Set(['editor', 'panel']) });
+  assert.deepEqual(calls.at(-1), [false, []]);
+
+  // Another window shows them.
+  for (const listener of listeners.storage) listener({ key: 'background-view:hidden', newValue: '0' });
+  assert.deepEqual(calls.at(-1), [true, ['editor', 'panel']]);
+  assert.equal(rootClasses.size, 0);
 });

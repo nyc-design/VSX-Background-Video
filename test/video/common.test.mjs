@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createWakeup, formatTime, isChildFrame, withoutCredentials } from '../../extensions/background-video/src/common.js';
-import { matchesShortcut, parseShortcut } from '../../extensions/background-video/src/shortcuts.js';
+import { matchesShortcut, parseShortcut } from '../../shared/page/shortcuts.js';
 
 test('formatTime shows hours only when there are some', () => {
   assert.equal(formatTime(125), '2:05');

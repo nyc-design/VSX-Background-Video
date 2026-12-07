@@ -14,6 +14,8 @@ Open **Background Images** in the activity bar. The **Images** pane has:
 - A URL field, and **Upload** for files on your computer. You can also drop files on the pane.
 - **Rotate**, which moves to the area's next image at the interval set by the slider (10 seconds to an hour).
 
+`Ctrl+Alt+H` hides or shows every picture, including Background Video's, in every window of this browser. Unlike Show images, it is kept per browser rather than in the shared state, and it keeps working when a picture covers the whole editor.
+
 The first time, the extension adds its script to the editor page and asks you to reload.
 
 ## Saved images

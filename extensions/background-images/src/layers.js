@@ -4,7 +4,7 @@
 // editor's own origin. Nothing here runs while no area rotates. A rotating area has one timer,
 // which stops while the tab is hidden.
 import { AREAS } from './common.js';
-import { Z_INDEX } from '../../../shared/page/stage.js';
+import { Z_INDEX, markLayer } from '../../../shared/page/stage.js';
 import { areaRect, createAreaWatcher } from '../../../shared/page/areas.js';
 
 const IMAGE_BASE = new URL('../background-images-cache/', import.meta.url);
@@ -14,7 +14,8 @@ export const LAYERS_URL = new URL('layers.json', IMAGE_BASE);
 export function createImageLayers() {
   // Holds the layers without boxing them: display:contents makes no box and no stacking context,
   // so each layer's z-index places it among the page's own layers.
-  const container = document.createElement('div');
+  // Ctrl+Alt+H hides the container, and with it every layer (see stage.js).
+  const container = markLayer(document.createElement('div'));
   container.style.display = 'contents';
   document.body.append(container);
   // Each area with images, e.g. 'editor' → { element, image, files, index, rotate, interval, timer, removed }.

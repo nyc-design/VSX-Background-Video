@@ -26,8 +26,10 @@ A duplicated tab starts with nothing playing.
 | `Ctrl+Alt+P` | Play/pause |
 | `Ctrl+Alt+.` | Forward 30 seconds |
 | `Ctrl+Alt+,` | Back 10 seconds |
+| `Ctrl+Alt+H` | Hide or show the video and any background images |
 
 The page handles these itself, so they only reach the window you're typing in. They are physical keys (on a Mac, `Alt` is Option), and `backgroundVideo.shortcuts` changes them.
+`Ctrl+Alt+H` is for when the picture hides the editor, say at full opacity with See-through off. It hides every picture in every window of the browser, and keeps them hidden after a reload, until you press it again; the sound keeps playing. The opacity slider is in the Player pane's **Display** section.
 The status bar button also plays and pauses. Every action is in the Command Palette under "Background Video".
 
 ## Subtitles

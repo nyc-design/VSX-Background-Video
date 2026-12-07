@@ -10,8 +10,8 @@
 //
 // With no video open, or a paused one, nothing here runs: no timer, no animation frame, no
 // observer, and the AudioContext (if any) is suspended. Only message and storage listeners wait.
-import { matchesShortcut, parseShortcut } from './shortcuts.js';
-import { Z_INDEX, joinStage } from '../../../shared/page/stage.js';
+import { matchesShortcut, parseShortcut } from '../../../shared/page/shortcuts.js';
+import { Z_INDEX, joinStage, markLayer } from '../../../shared/page/stage.js';
 import { areaRect, createAreaWatcher } from '../../../shared/page/areas.js';
 import { isOwnPane } from '../../../shared/frames.js';
 import { DISPLAY_KEYS, PAGE_SOURCE, PANE_SOURCE, SKIP_BACK_SECONDS, SKIP_FORWARD_SECONDS, formatTime, withoutCredentials } from './common.js';
@@ -59,6 +59,7 @@ const activeSurface = () => videoElement ?? canvas;
 function createVideoElement() {
   const element = document.createElement('video');
   element.style.cssText = canvas.style.cssText;
+  markLayer(element);
   canvas.after(element);
   return element;
 }
@@ -80,6 +81,8 @@ subtitleBox.style.cssText = 'position:fixed;pointer-events:none;z-index:99999;di
 const statsBox = document.createElement('div');
 statsBox.style.cssText = 'position:fixed;pointer-events:none;z-index:99999;display:none;padding:6px 8px;border-radius:4px;white-space:pre;'
   + 'font:11px ui-monospace,monospace;color:#fff;background:rgba(0,0,0,.7);';
+// Ctrl+Alt+H hides them all (see stage.js).
+for (const element of [videoBacking, canvas, label, subtitleBox, statsBox]) markLayer(element);
 document.body.append(videoBacking, canvas, label, subtitleBox, statsBox);
 const stage = joinStage('video');
 

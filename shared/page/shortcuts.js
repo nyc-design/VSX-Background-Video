@@ -1,5 +1,6 @@
-// Shortcuts are handled in the page rather than as VS Code keybindings, so they reach only this
-// window's player. They match event.code, the physical key: on a Mac, Ctrl+Alt+P types "π".
+// Shortcuts are handled in the page rather than as VS Code keybindings, so they reach the page even
+// when a picture covers the UI, and a player shortcut reaches only this window. They match event.code,
+// the physical key: on a Mac, Ctrl+Alt+P types "π".
 const KEY_CODES = { '.': 'Period', ',': 'Comma', '/': 'Slash', ';': 'Semicolon', "'": 'Quote', '[': 'BracketLeft', ']': 'BracketRight', '-': 'Minus', '=': 'Equal', '`': 'Backquote', space: 'Space', left: 'ArrowLeft', right: 'ArrowRight', up: 'ArrowUp', down: 'ArrowDown' };
 
 // "Ctrl+Alt+P" → { code: 'keyp', ctrl: true, alt: true, shift: false, meta: false }; an empty shortcut → null.
