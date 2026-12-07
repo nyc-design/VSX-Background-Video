@@ -371,7 +371,7 @@ async function open(url, authorization) {
     loadSubtitles(request, current);
     const { ALL_FORMATS, Input, UrlSource } = await loadMedia();
     const headers = request.authorization ? { headers: { Authorization: request.authorization } } : {};
-    const input = new Input({ formats: ALL_FORMATS, source: new UrlSource(request.href, { requestInit: headers, maxCacheSize: CACHE_BYTES, parallelism: 3 }) });
+    const input = new Input({ formats: ALL_FORMATS, source: new UrlSource(request.href, { requestInit: headers, maxCacheSize: CACHE_BYTES, parallelism: 2 }) });
     const videoTrack = await input.getPrimaryVideoTrack();
     if (!videoTrack) throw new Error('the file has no video track');
     const nativeType = await nativeMimeType(videoTrack);
@@ -754,7 +754,16 @@ async function createPlayer(input, videoTrack, audioTracks, nativeType) {
         dropPlayedAudio();
       }
     } catch (error) {
-      if (!playback.disposed) console.error('background-video: audio', error);
+      if (playback.disposed || iterator !== audioIterator) return;
+      // A failed read (e.g. a dropped connection) would otherwise leave the film silent until the next seek.
+      console.error('background-video: audio, restarting', error);
+      await sleep(1000);
+      if (iterator !== audioIterator || playback.disposed) return;
+      resetAudio();
+      if (playback.playing) {
+        audioIterator = audioSink.buffers(time());
+        runAudio(audioIterator);
+      }
     }
   }
 

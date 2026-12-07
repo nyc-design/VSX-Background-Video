@@ -75,7 +75,7 @@ The editor's CSP only allows `https:` URLs from other origins.
 - Display settings are ordinary VS Code user settings. The page can't read them, so the pane sends them to it when the window loads and when they change.
   An open window doesn't hear about another window's settings change from VS Code, so each page also saves them to `localStorage`, and the browser passes the change to the other windows' pages.
   code-server doesn't reload a `settings.json` edited outside the editor, so a hand edit applies after a reload.
-- The `<video>` path buffers 20 seconds ahead and drops what is more than 5 seconds behind. The canvas path reads up to 30 seconds (at most 96 MB) ahead over three parallel range requests and decodes a few frames ahead, into a canvas no larger than the screen.
+- The `<video>` path buffers 20 seconds ahead and drops what is more than 5 seconds behind. The canvas path reads up to 30 seconds (at most 96 MB) ahead over two parallel range requests and decodes a few frames ahead, into a canvas no larger than the screen.
   **Show playback stats** overlays the path in use, how far ahead it has buffered, dropped frames, and (for `<video>`) how far the picture is from the sound.
 - FLAC is decoded by [`@wasm-audio-decoders/flac`](https://github.com/eshaz/wasm-audio-decoders), because WebCodecs in Safari has no FLAC decoder.
 - **Background Video: Remove Player from Editor** removes the tag and the folder.

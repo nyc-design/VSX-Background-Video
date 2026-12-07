@@ -8,12 +8,15 @@
 const AHEAD_SECONDS = 20;
 const BEHIND_SECONDS = 5;
 // Drift between picture and sound: under SMOOTH_DRIFT nothing changes, up to SEEK_DRIFT the
-// playback rate leans a few percent, and past that the video jumps to the sound.
+// playback rate leans up to 10%, and past that the video jumps to the sound. A jump restarts the
+// decoder at a key frame (seconds apart in a 4K film), which shows as a freeze, so it is the last resort.
 const SMOOTH_DRIFT = 0.03;
-const SEEK_DRIFT = 0.4;
+const SEEK_DRIFT = 1.5;
 const SYNC_MS = 200;
 
-const MediaSourceClass = globalThis.ManagedMediaSource ?? globalThis.MediaSource;
+// Plain MediaSource keeps what was appended; ManagedMediaSource (only on iPhone/iPad) may evict
+// buffered video ahead of the playhead whenever the browser decides to.
+const MediaSourceClass = globalThis.MediaSource ?? globalThis.ManagedMediaSource;
 
 // Safari takes a MediaSource as srcObject; Chromium only takes one made in a worker, and
 // throws. Those browsers draw to the canvas instead.
@@ -158,6 +161,12 @@ export async function createNativeVideo({ media, element, videoTrack, mimeType, 
     return false;
   };
 
+  // The feed is appending toward `time`: it lies between the buffered start and a few seconds past the last packet sent.
+  const isComing = (time) => {
+    const ranges = sourceBuffer.buffered;
+    return ranges.length > 0 && time >= ranges.start(0) && time <= state.appendedEnd + 3;
+  };
+
   // Keeps the picture on the sound: lean the rate for small drift, jump for large drift.
   const syncTimer = setInterval(() => {
     if (state.disposed) return;
@@ -171,12 +180,18 @@ export async function createNativeVideo({ media, element, videoTrack, mimeType, 
     const drift = element.currentTime - target;
     state.drift = drift;
     if (Math.abs(drift) > SEEK_DRIFT) {
-      state.seeks += 1;
-      if (isBuffered(target)) element.currentTime = target;
-      else restart(target);
       element.playbackRate = 1;
+      if (isBuffered(target)) {
+        state.seeks += 1;
+        element.currentTime = target;
+      } else if (!isComing(target)) {
+        // Only a position the feed won't reach soon is flushed and fed again; emptying the
+        // buffer for data already on its way would turn a short wait into a long black gap.
+        state.seeks += 1;
+        restart(target);
+      }
     } else if (Math.abs(drift) > SMOOTH_DRIFT) {
-      element.playbackRate = Math.min(1.05, Math.max(0.95, 1 - drift / 2));
+      element.playbackRate = Math.min(1.1, Math.max(0.9, 1 - drift / 4));
     } else if (element.playbackRate !== 1) {
       element.playbackRate = 1;
     }
