@@ -17,7 +17,7 @@ const STORAGE_KEY = 'background-images:layers';
 // layers.json is read again at most this often, however often focus comes back.
 const REFETCH_MS = 2000;
 
-const seeThrough = createSeeThrough('images');
+const seeThrough = createSeeThrough('images', new URL('../background-images-colors/', import.meta.url));
 // The pane that last sent layers, the video files this browser couldn't play, and the file each area
 // shows, e.g. { editor: '3f9c0a1be2d47781.jpg' }. The page may find these before any pane has sent
 // layers (from the cached ones), so each pane that sends hears them all.

@@ -82,6 +82,12 @@ const vscode = {
         for (const listener of state.configListeners) listener({ affectsConfiguration: (section) => changed === section || changed.startsWith(`${section}.`) });
       },
     }),
+    get workspaceFolders() {
+      return state.workspaceFolders;
+    },
+    get workspaceFile() {
+      return state.workspaceFile;
+    },
     onDidChangeConfiguration(listener) {
       state.configListeners.push(listener);
       return { dispose() {} };

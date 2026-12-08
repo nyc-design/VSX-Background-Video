@@ -7,6 +7,11 @@
 // Nothing here runs while see-through is off. While it is on, the page reacts only to events:
 // a theme change, and a webview frame loading.
 //
+// Colors the user's settings set (workbench.colorCustomizations) are kept: the host writes their keys
+// for each window (shared/host/custom-colors.js), and the rules leave those alone. So a title bar, status
+// bar or activity bar colored per branch by Themetree or Peacock keeps its color, and so do custom
+// borders and a custom current-line color. Other custom backgrounds (editor, side bar, panel) are cleared.
+//
 // Each page script (Background Video's player, Background Images) makes its own instance with
 // createSeeThrough(owner), with its own <style>, filters and webview sheets. Its rules only reach the
 // parts its pictures cover, so the two never undo each other: identical rules from both are harmless,
@@ -47,19 +52,35 @@ const FIXED_COLORS = {
   'titleBar.border': '#ffffff26',
   'tab.border': '#ffffff1a',
 };
+// The window strips a custom color keeps opaque, with the part each one paints. VS Code paints a part's
+// color inline, which the cleared parts' !important rule would hide.
+const KEPT_PART_COLORS = {
+  'titleBar.activeBackground': '.part.titlebar',
+  'titleBar.inactiveBackground': '.part.titlebar.inactive',
+  'statusBar.background': '.part.statusbar',
+  'activityBar.background': '.part.activitybar',
+};
+const CURRENT_LINE_COLORS = ['editor.lineHighlightBackground', 'editor.lineHighlightBorder'];
 const variableOf = (key) => `--vscode-${key.replace(/\./g, '-')}`;
 const SURFACE_VARIABLES = new Set(SURFACES.map(variableOf));
 const FIXED_VARIABLES = Object.fromEntries(Object.entries(FIXED_COLORS).map(([key, value]) => [variableOf(key), value]));
 
-// The overriding declarations for a theme's variables, given as [name, value] pairs.
-export function seeThroughDeclarations(variables) {
+// Which of custom (color keys from the user's settings, e.g. ['statusBar.background', 'sideBar.border'])
+// the rules leave alone, as variable names: every one, except a surface outside KEPT_PART_COLORS.
+function keptVariables(custom) {
+  return new Set(custom.filter((key) => key in KEPT_PART_COLORS || !SURFACES.includes(key)).map(variableOf));
+}
+
+// The overriding declarations for a theme's variables, given as [name, value] pairs. kept holds the
+// variables to leave as they are (keptVariables).
+export function seeThroughDeclarations(variables, kept = new Set()) {
   const declarations = ['--modern-ui-shell-background: transparent !important;'];
-  for (const name of SURFACE_VARIABLES) declarations.push(`${name}: transparent !important;`);
+  for (const name of SURFACE_VARIABLES) if (!kept.has(name)) declarations.push(`${name}: transparent !important;`);
   for (const [name, value] of variables) {
-    if (!/background/i.test(name) || SURFACE_VARIABLES.has(name) || name in FIXED_VARIABLES) continue;
+    if (!/background/i.test(name) || SURFACE_VARIABLES.has(name) || name in FIXED_VARIABLES || kept.has(name)) continue;
     declarations.push(`${name}: color-mix(in srgb, ${value} ${OVERLAY_PERCENT}%, transparent) !important;`);
   }
-  for (const [name, value] of Object.entries(FIXED_VARIABLES)) declarations.push(`${name}: ${value} !important;`);
+  for (const [name, value] of Object.entries(FIXED_VARIABLES)) if (!kept.has(name)) declarations.push(`${name}: ${value} !important;`);
   return declarations.join('');
 }
 
@@ -95,14 +116,16 @@ const filterId = (owner, name) => `background-view-${owner}-${name}`;
 const STYLE_ATTRIBUTE = 'data-background-view-see-through';
 
 // The page's stylesheet for the covered areas, e.g. Set { 'sidebar' } or Set { 'fullscreen' }, given
-// the theme's variables as [name, value] pairs. owner names this instance's filters.
-export function seeThroughRules(variables, covered, owner) {
+// the theme's variables as [name, value] pairs. owner names this instance's filters. custom lists the
+// color keys the user's settings set, e.g. ['statusBar.background'].
+export function seeThroughRules(variables, covered, owner, custom = []) {
   const fullscreen = covered.has('fullscreen');
   // Each covered area's root: the variables are rewritten there, and its containers cleared under it.
   const roots = fullscreen ? ['.monaco-workbench'] : [...covered].map((part) => `.monaco-workbench .part.${part}`);
   if (!roots.length) return '';
   const parts = fullscreen ? ['.monaco-workbench .part'] : roots;
   const editorCovered = fullscreen || covered.has('editor');
+  const kept = keptVariables(custom);
   const under = (selectors) => roots.flatMap((root) => selectors.map((selector) => `${root} ${selector}`));
   const paint = (paints) => Object.entries(paints).map(([selector, key]) => `${under([selector]).join(',\n')} { background-color: var(${variableOf(key)}) !important; }`);
   const cleared = [
@@ -115,12 +138,14 @@ export function seeThroughRules(variables, covered, owner) {
   // not variables), so they need their own !important rules.
   return [
     'body { background-color: #000 !important; }',
-    `${roots.join(',\n')} {${seeThroughDeclarations(variables)}}`,
+    `${roots.join(',\n')} {${seeThroughDeclarations(variables, kept)}}`,
     `${cleared.join(',\n')} { background-color: transparent !important; }`,
+    // More specific than the cleared parts, so a kept strip color wins.
+    ...Object.entries(KEPT_PART_COLORS).filter(([key]) => custom.includes(key)).map(([key, part]) => `.monaco-workbench ${part} { background-color: var(${variableOf(key)}) !important; }`),
     ...paint(INLINE_PAINTS),
     ...(fullscreen ? paint(WINDOW_INLINE_PAINTS) : []),
     ...(editorCovered ? [`.monaco-workbench .part.editor .title .tab.active { background-color: var(${variableOf('tab.activeBackground')}) !important; }`] : []),
-    `${under(['.monaco-editor .view-overlays .current-line', '.monaco-editor .margin-view-overlays .current-line']).join(',\n')} { background-color: #ffffff12 !important; }`,
+    ...(CURRENT_LINE_COLORS.some((key) => custom.includes(key)) ? [] : [`${under(['.monaco-editor .view-overlays .current-line', '.monaco-editor .margin-view-overlays .current-line']).join(',\n')} { background-color: #ffffff12 !important; }`]),
     ...KEYED_CANVASES.map(({ name, selectors }) => `${under(selectors).join(',\n')} { filter: url(#${filterId(owner, name)}); }`),
   ].join('\n');
 }
@@ -174,8 +199,32 @@ const webviewDocuments = () => [...document.querySelectorAll('iframe.webview')]
   .map(readDocument)
   .filter((content) => content?.documentElement);
 
-// A page script's see-through, e.g. createSeeThrough('video').set(true, new Set(['editor'])).
-export function createSeeThrough(owner) {
+// The page's window key, as shared/host/custom-colors.js names its file: base64url of the ?folder= or
+// ?workspace= path, e.g. '/workspaces/app' → 'L3dvcmtzcGFjZXMvYXBw'. null for an empty window.
+export function windowKey(search = location.search) {
+  const parameters = new URLSearchParams(search);
+  let value = parameters.get('folder') ?? parameters.get('workspace');
+  if (!value) return null;
+  // The parameter is a path, or a URI such as vscode-remote://host/workspaces/app.
+  if (/^[a-z][\w+.-]*:\/\//i.test(value)) {
+    try {
+      value = decodeURIComponent(new URL(value).pathname);
+    } catch {
+      return null;
+    }
+  }
+  if (value.length > 1) value = value.replace(/\/+$/, '');
+  const bytes = new TextEncoder().encode(value);
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+// After a theme or color change, the host may write the window's keys a moment after the page restyles,
+// so they are read again at these delays.
+const CUSTOM_COLORS_READS_MS = [0, 500, 2000];
+
+// A page script's see-through, e.g. createSeeThrough('video', colorsUrl).set(true, new Set(['editor'])).
+// colorsUrl is the folder the host writes each window's custom color keys to (shared/host/custom-colors.js).
+export function createSeeThrough(owner, colorsUrl) {
   // The instance's own elements and observers, made the first time it turns on.
   let seeThroughStyle = null;
   const keys = new Map();
@@ -187,9 +236,39 @@ export function createSeeThrough(owner) {
   let watching = null;
   // The areas with a picture under them, e.g. Set { 'editor', 'sidebar' } or Set { 'fullscreen' }.
   let coveredAreas = new Set();
+  // The color keys this window's settings set, e.g. ['statusBar.background'], and the pending reads.
+  let customColors = [];
+  let colorReads = [];
+
+  // A window opened for the first time may load before its extension host writes the file, so a
+  // missing one is read again after 1, 2, 4 and 8 seconds.
+  async function readCustomColors(attempt = 0) {
+    const key = windowKey();
+    if (!key || !colorsUrl) return;
+    try {
+      const response = await fetch(new URL(`${key}.json`, colorsUrl), { cache: 'no-cache' });
+      if (response.status === 404 && attempt < 4) {
+        colorReads.push(setTimeout(() => readCustomColors(attempt + 1), 1000 * 2 ** attempt));
+        return;
+      }
+      const keys = response.ok ? await response.json() : [];
+      if (!Array.isArray(keys) || JSON.stringify(keys) === JSON.stringify(customColors)) return;
+      customColors = keys.filter((name) => typeof name === 'string');
+      if (watching) applyTheme();
+    } catch {
+      // Keep the last keys.
+    }
+  }
+  function scheduleColorReads() {
+    for (const timer of colorReads) clearTimeout(timer);
+    colorReads = CUSTOM_COLORS_READS_MS.map((delay) => setTimeout(() => readCustomColors(4), delay));
+  }
 
   function createElements() {
-    themeObserver = new MutationObserver(() => applyTheme());
+    themeObserver = new MutationObserver(() => {
+      applyTheme();
+      scheduleColorReads();
+    });
     webviewThemeObserver = new MutationObserver((records) => {
       for (const { target } of records) coverWebview(target.ownerDocument, true);
     });
@@ -219,7 +298,7 @@ export function createSeeThrough(owner) {
   // Rebuilds the instance's stylesheet from the current theme.
   function applyTheme() {
     const variables = themeVariables(themeStyle());
-    seeThroughStyle.textContent = seeThroughRules(variables, coveredAreas, owner);
+    seeThroughStyle.textContent = seeThroughRules(variables, coveredAreas, owner, customColors);
     updateKeys(keys, variables);
   }
 
@@ -296,11 +375,14 @@ export function createSeeThrough(owner) {
       if (!seeThroughStyle) createElements();
       watching = new AbortController();
       applyTheme();
+      readCustomColors();
       observeTheme(watching.signal);
       watchWebviews(watching.signal);
     } else {
       watching.abort();
       watching = null;
+      for (const timer of colorReads) clearTimeout(timer);
+      colorReads = [];
       themeObserver.disconnect();
       webviewThemeObserver.disconnect();
       seeThroughStyle.textContent = '';

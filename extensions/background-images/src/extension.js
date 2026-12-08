@@ -4,11 +4,12 @@ const path = require('node:path');
 const workbench = require('../../../shared/host/workbench.js');
 const { loadPane } = require('../../../shared/host/pane.js');
 const terminalClear = require('../../../shared/host/terminal-clear.js');
+const { watchCustomColors } = require('../../../shared/host/custom-colors.js');
 const { AREAS, FITS, imageLabel } = require('./common.js');
 const { Store } = require('./store.js');
 const { ImageCache, checkMedia, imageUrlProblem } = require('./cache.js');
 const { SavedImagesView } = require('./saved-view.js');
-const { PAGE_FOLDER, CACHE_FOLDER, pageOptions, cacheDirOf } = require('./page-script.js');
+const { PAGE_FOLDER, CACHE_FOLDER, COLORS_FOLDER, pageOptions, cacheDirOf } = require('./page-script.js');
 
 const NAME = 'Background Images';
 const cacheDir = () => cacheDirOf(vscode.env.appRoot);
@@ -32,7 +33,9 @@ function activate(context) {
     get: () => context.globalState.get('pageRemoved', false),
     set: (value) => context.globalState.update('pageRemoved', value),
   };
-  const pageScript = workbench.createPageScript(NAME, pageOptions(context.extensionPath), [PAGE_FOLDER, CACHE_FOLDER]);
+  const pageScript = workbench.createPageScript(NAME, pageOptions(context.extensionPath), [PAGE_FOLDER, CACHE_FOLDER, COLORS_FOLDER]);
+  const customColors = watchCustomColors(path.join(workbench.workbenchDir(), COLORS_FOLDER), () => !removed.get(), reportErrors);
+  context.subscriptions.push(customColors);
   const cache = new ImageCache(cacheDir, store);
   let state = store.read();
   // The last sync's result: the page's layers and the images that couldn't be fetched.
@@ -77,6 +80,7 @@ function activate(context) {
       await removed.set(false);
       pageScript.install();
       postPageScript();
+      customColors.write();
       await terminalClear.keepTerminalClear();
     }
     if (!view) await vscode.commands.executeCommand('backgroundImages.pane.focus');

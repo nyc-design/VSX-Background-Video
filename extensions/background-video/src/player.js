@@ -62,7 +62,7 @@ function markLayer(element) {
 }
 for (const element of [videoBacking, label, subtitleBox, statsBox]) markLayer(element);
 document.body.append(videoBacking, label, subtitleBox, statsBox);
-const seeThrough = createSeeThrough('video');
+const seeThrough = createSeeThrough('video', new URL('../background-video-colors/', import.meta.url));
 
 // How the page shows the video: the shared backgroundVideo.* settings, which the pane passes on.
 // The last ones seen are kept in localStorage, so a reload looks right before the pane has loaded.

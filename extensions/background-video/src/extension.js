@@ -5,12 +5,14 @@ const { Library } = require('./library');
 const workbench = require('../../../shared/host/workbench.js');
 const { loadPane } = require('../../../shared/host/pane.js');
 const terminalClear = require('../../../shared/host/terminal-clear.js');
+const { watchCustomColors } = require('../../../shared/host/custom-colors.js');
 const { DISPLAY_KEYS, PLAYER_NOT_RUNNING, SKIP_BACK_SECONDS, SKIP_FORWARD_SECONDS, withoutCredentials } = require('./common.js');
-const { OLD_IMAGES_FOLDER, PLAYER_FOLDER, playerOptions } = require('./page-script.js');
+const { COLORS_FOLDER, OLD_IMAGES_FOLDER, PLAYER_FOLDER, playerOptions } = require('./page-script.js');
 
 const NAME = 'Background Video';
 const installPlayer = (context) => workbench.installPageScript(playerOptions(context.extensionPath));
-const uninstallPlayer = () => workbench.uninstallPageScript(PLAYER_FOLDER, [PLAYER_FOLDER, OLD_IMAGES_FOLDER]);
+const PLAYER_FOLDERS = [PLAYER_FOLDER, OLD_IMAGES_FOLDER, COLORS_FOLDER];
+const uninstallPlayer = () => workbench.uninstallPageScript(PLAYER_FOLDER, PLAYER_FOLDERS);
 const reportErrors = (action) => workbench.reportErrors(NAME, action);
 
 // "1:02:03", "2:03" or "123" to seconds; anything else, including "", to undefined.
@@ -148,7 +150,9 @@ function activate(context) {
     get: () => context.globalState.get('playerRemoved', false),
     set: (value) => context.globalState.update('playerRemoved', value),
   };
-  const player = workbench.createPageScript(NAME, playerOptions(context.extensionPath), [PLAYER_FOLDER, OLD_IMAGES_FOLDER]);
+  const player = workbench.createPageScript(NAME, playerOptions(context.extensionPath), PLAYER_FOLDERS);
+  const customColors = watchCustomColors(path.join(workbench.workbenchDir(), COLORS_FOLDER), () => !removed.get(), reportErrors);
+  context.subscriptions.push(customColors);
 
   // Opening a video after Remove Player from Editor puts the player back.
   async function restorePlayer() {
@@ -156,6 +160,7 @@ function activate(context) {
     await removed.set(false);
     player.install();
     pane.postPageScript();
+    customColors.write();
     await terminalClear.keepTerminalClear();
   }
 
