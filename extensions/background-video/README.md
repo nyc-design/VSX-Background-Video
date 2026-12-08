@@ -58,7 +58,7 @@ Borders keep the panes apart, and syntax colors keep your theme's colors.
 Opacity then works as the video's brightness. Apart from the terminal color below, this only changes CSS in the page; your theme is untouched.
 It also clears the backgrounds of extension panes (webviews such as Pokechi), which code-server serves from the editor's own origin. VS Code Web serves webviews from another origin, so those keep their colors.
 The minimap and the overview ruler beside the scroll bar paint their background color into canvases, so an SVG filter keys that color out and keeps the code and the marks.
-The terminal (with GPU acceleration) also paints into a canvas, but Safari skips SVG filters on WebGL canvases and stalls the page trying. So the extension sets a transparent `terminal.background` for the current theme in `workbench.colorCustomizations` instead. A value you set yourself is kept, and **Remove from Editor** takes it out again.
+The terminal (with GPU acceleration) also paints into a canvas, but Safari skips SVG filters on WebGL canvases and stalls the page trying. So the extension sets a transparent `terminal.background` for the current theme in `workbench.colorCustomizations` instead. A value you set yourself is kept. **Remove from Editor** takes it out again, unless Background Images still uses it.
 With Background Images installed too, each extension keeps its own see-through stylesheet, which only clears the parts its own pictures cover. So a part stays clear while either covers it, and neither extension needs the other.
 With it off, the video is drawn over the UI at the chosen opacity, which works with any theme.
 
