@@ -1,4 +1,4 @@
-// Where the player goes in the editor, used by activation (extension.js) and by install-page.js.
+// Where the player goes in the editor.
 const path = require('node:path');
 
 // The player lives in this folder next to workbench.html (see shared/host/page-install.js).

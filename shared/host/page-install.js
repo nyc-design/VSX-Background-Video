@@ -1,8 +1,7 @@
-// Installs an extension's page script into an editor's app root, without the vscode API, so the same
-// code runs at activation (workbench.js) and from the workspace's start-up before the editor starts
-// (each extension's install-page.js). The editor serves files under its app root to the page, so each
-// script lives next to workbench.html, whose CSP allows same-origin scripts. Each extension has its own
-// folder and its own marked <script> block in workbench.html,
+// Installs an extension's page script into an editor's app root. workbench.js wraps it with the vscode
+// API; it stays free of that API so the tests can run it. The editor serves files under its app root to
+// the page, so each script lives next to workbench.html, whose CSP allows same-origin scripts. Each
+// extension has its own folder and its own marked <script> block in workbench.html,
 // e.g. folder 'background-video' with <!-- background-video-start --> … <!-- background-video-end -->.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -12,9 +11,6 @@ const { copyAtomically, listFiles, writeAtomically } = require('./files.js');
 const workbenchDir = (appRoot) => path.join(appRoot, 'out', 'vs', 'code', 'browser', 'workbench');
 // Lists what an installed folder holds, e.g. { build: '3f9c…', files: ['player.js', 'chunk-XIJOMZF5.js'] }.
 const BUILD_FILE = '.build.json';
-// Written to the extension's global storage by Remove from Editor, so neither the start-up install nor
-// activation puts the page script back until the extension is used again.
-const REMOVED_FILE = 'page-removed';
 // Another editor process may rewrite workbench.html from an older read at the same moment, dropping
 // this block, so the write is checked and repeated.
 const WRITE_ATTEMPTS = 5;
@@ -62,8 +58,9 @@ function updateWorkbenchHtml(appRoot, edit) {
 }
 
 // Copies source (the built page script and its chunks) to the folder next to workbench.html and adds
-// a <script> tag for entry. Returns true when workbench.html changed, which a page already open only
-// picks up after a reload.
+// a <script> tag for entry, which the editor's next page load runs. Returns { changed, path }: changed is
+// true when workbench.html changed, and path is the script's address relative to workbench.html's folder,
+// e.g. 'background-video/player.js?v=3f9c…', which the pane uses to add the script to the open page.
 function installPageScript({ appRoot, source, folder, entry }) {
   const files = listFiles(source);
   const build = buildId(source, files);
@@ -80,9 +77,9 @@ function installPageScript({ appRoot, source, folder, entry }) {
     }
     writeAtomically(buildFile, JSON.stringify({ build, files }));
   }
-  const scriptUrl = `{{WORKBENCH_WEB_BASE_URL}}/out/vs/code/browser/workbench/${folder}/${entry}?v=${build}`;
-  const block = `<!-- ${folder}-start -->\n<script type="module" src="${scriptUrl}"></script>\n<!-- ${folder}-end -->\n`;
-  return updateWorkbenchHtml(appRoot, (html) => withBlock(html, folder, block));
+  const scriptPath = `${folder}/${entry}?v=${build}`;
+  const block = `<!-- ${folder}-start -->\n<script type="module" src="{{WORKBENCH_WEB_BASE_URL}}/out/vs/code/browser/workbench/${scriptPath}"></script>\n<!-- ${folder}-end -->\n`;
+  return { changed: updateWorkbenchHtml(appRoot, (html) => withBlock(html, folder, block)), path: scriptPath };
 }
 
 // Removes the <script> block and the given folders, e.g. ['background-images', 'background-images-cache'].
@@ -91,13 +88,4 @@ function uninstallPageScript({ appRoot, folder, folders = [folder] }) {
   for (const name of folders) fs.rmSync(path.join(workbenchDir(appRoot), name), { recursive: true, force: true });
 }
 
-// Whether Remove from Editor is in effect, given the extension's global storage folder.
-const isRemoved = (storageDir) => fs.existsSync(path.join(storageDir, REMOVED_FILE));
-function setRemoved(storageDir, removed) {
-  const file = path.join(storageDir, REMOVED_FILE);
-  if (!removed) return fs.rmSync(file, { force: true });
-  fs.mkdirSync(storageDir, { recursive: true });
-  fs.writeFileSync(file, '');
-}
-
-module.exports = { workbenchDir, installPageScript, uninstallPageScript, isRemoved, setRemoved };
+module.exports = { workbenchDir, installPageScript, uninstallPageScript };

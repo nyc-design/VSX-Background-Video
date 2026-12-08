@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -31,12 +30,12 @@ afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 test('two extensions installing in turn leave each other\'s blocks alone, so nothing changes the second time', () => {
   const video = source('background-video', 'player.js', 'v');
   const images = source('background-images', 'page.js', 'i');
-  assert.equal(pageInstall.installPageScript(images), true);
-  assert.equal(pageInstall.installPageScript(video), true);
+  assert.equal(pageInstall.installPageScript(images).changed, true);
+  assert.equal(pageInstall.installPageScript(video).changed, true);
   const both = html();
   // Activation order differs from load to load; either order changes nothing now.
-  assert.equal(pageInstall.installPageScript(video), false);
-  assert.equal(pageInstall.installPageScript(images), false);
+  assert.equal(pageInstall.installPageScript(video).changed, false);
+  assert.equal(pageInstall.installPageScript(images).changed, false);
   assert.equal(html(), both);
 });
 
@@ -46,7 +45,7 @@ test('a new build replaces its block where it is', () => {
   pageInstall.installPageScript(source('background-video', 'player.js', 'v'));
   const order = () => [...html().matchAll(/<!-- (background-[a-z]+)-start -->/g)].map((match) => match[1]);
   assert.deepEqual(order(), ['background-images', 'background-video']);
-  assert.equal(pageInstall.installPageScript(source('background-images', 'page.js', 'two')), true);
+  assert.equal(pageInstall.installPageScript(source('background-images', 'page.js', 'two')).changed, true);
   assert.deepEqual(order(), ['background-images', 'background-video']);
 });
 
@@ -64,34 +63,10 @@ test('a block dropped by another writer\'s stale copy is written again', () => {
     }
   };
   try {
-    assert.equal(pageInstall.installPageScript(video), true);
+    assert.equal(pageInstall.installPageScript(video).changed, true);
   } finally {
     fs.renameSync = rename;
   }
   assert.ok(raced);
   assert.match(html(), /background-video-start/);
-});
-
-test('install-page.js installs before the editor starts, and not after Remove from Editor', () => {
-  const extensionRoot = path.join(root, 'extension');
-  fs.mkdirSync(path.join(extensionRoot, 'dist', 'player'), { recursive: true });
-  fs.writeFileSync(path.join(extensionRoot, 'dist', 'player', 'player.js'), 'v');
-  fs.writeFileSync(path.join(extensionRoot, 'package.json'), JSON.stringify({ publisher: 'nyc-design', name: 'background-video' }));
-  // The same script as the build's dist/install-page.js, run from the extension's folder.
-  fs.writeFileSync(path.join(extensionRoot, 'dist', 'install-page.js'), [
-    `const { installPageScript } = require(${JSON.stringify(require.resolve('../../shared/host/page-install.js'))});`,
-    `const { runInstallPage } = require(${JSON.stringify(require.resolve('../../shared/host/install-page-cli.js'))});`,
-    `const { playerOptions } = require(${JSON.stringify(require.resolve('../../extensions/background-video/src/page-script.js'))});`,
-    'runInstallPage(({ appRoot, extensionRoot }) => installPageScript({ appRoot, ...playerOptions(extensionRoot) }), __dirname);',
-  ].join('\n'));
-  const userData = path.join(root, 'user-data');
-  const run = () => execFileSync(process.execPath, [path.join(extensionRoot, 'dist', 'install-page.js'), '--app-root', appRoot, '--user-data-dir', userData], { encoding: 'utf8' });
-
-  pageInstall.setRemoved(path.join(userData, 'User', 'globalStorage', 'nyc-design.background-video'), true);
-  assert.match(run(), /removed from the editor/);
-  assert.doesNotMatch(html(), /background-video-start/);
-
-  pageInstall.setRemoved(path.join(userData, 'User', 'globalStorage', 'nyc-design.background-video'), false);
-  assert.match(run(), /page script installed/);
-  assert.match(html(), /background-video\/player\.js\?v=[0-9a-f]{16}/);
 });

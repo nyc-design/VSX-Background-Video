@@ -19,7 +19,7 @@ Open **Background Images** in the activity bar. The **Images** pane has:
 `Ctrl+Alt+Shift+H` switches Show images. It's an editor keybinding, so it works while a picture covers the editor (the pictures don't take clicks or keys).
 Background Video has its own settings and `Ctrl+Alt+S` and `Ctrl+Alt+H` for the video; the two extensions don't depend on each other.
 
-In a Coder workspace, the extension adds its script to the editor page before the editor starts, so it works on the first load. Installed by hand, it adds the script when it first runs and asks you to reload once.
+After installing, open the **Background Images** view once in each open window; the pane adds the page script to that window, with no reload. Windows opened later load it with the page.
 
 ## Saved images
 
@@ -43,7 +43,7 @@ A URL with a user name or password is refused; upload that image instead.
 
 ## How it works
 
-- The extension copies its page script (about 12 KB) into `out/vs/code/browser/workbench/background-images/` and adds a `<script>` tag to `workbench.html`, which the page's `script-src 'self'` CSP allows. An editor update restores `workbench.html`, and the next workspace start (or activation) adds the tag again. See [Installing the page scripts before the editor starts](../../README.md#installing-the-page-scripts-before-the-editor-starts).
+- The extension copies its page script (about 12 KB) into `out/vs/code/browser/workbench/background-images/` and adds a `<script>` tag to `workbench.html`, which the page's `script-src 'self'` CSP allows. An editor update restores `workbench.html`, and the next activation adds the tag again. See [Page scripts without a reload](../../README.md#page-scripts-without-a-reload).
 - Each area with images gets one `<img>` layer behind the UI. With See-through on, the picture is darkened with `filter: brightness()` rather than faded, so it keeps its transparent pixels and the layer under it shows through them. A video's canvas is faded over black instead: a video has no transparent pixels, and a filter on a canvas that changes every frame would cost work each frame. A full-window image sits under the part images, and Background Video's video sits above both.
 - A video plays in a muted, looping `<video>` that isn't in the page, and each new frame is drawn to a canvas in the layer (`requestVideoFrameCallback`). Background Video draws to a canvas for the same reason: in Safari's native fullscreen, a playing `<video>` on screen paces the whole window to the film. The video pauses while the tab is hidden.
 - Safari plays a video only from a server that answers range requests, and the editor's `/stable-<commit>/static/` route doesn't. code-server also serves its own files from `/_static/`, which does, so the page loads videos from there. In VS Code Web the video keeps the first URL, which Chromium plays and Safari doesn't.

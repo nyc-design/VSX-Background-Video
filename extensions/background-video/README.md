@@ -10,7 +10,7 @@ Audio can be AAC, Opus, FLAC, AC-3, E-AC-3, DTS or TrueHD. MPEG-2 and VC-1 video
 
 Open the **Background Video** view in the activity bar, paste the file's URL in the **Player** pane and press the play icon (or Enter).
 For Basic auth, use `https://user:password@host/path`, or add the server to the **Library**.
-In a Coder workspace, the extension adds its player to the editor page before the editor starts, so it works on the first load. Installed by hand, it adds the player when it first runs and asks you to reload once.
+Opening the Player pane adds the player to the window, with no reload.
 Click or type anywhere in the editor once to start the sound, because browsers only allow audio after a user gesture in the page.
 
 The Player pane uses VS Code's own controls ([vscode-elements](https://vscode-elements.github.io)) and codicons, so it follows your theme.
@@ -73,7 +73,7 @@ The editor's CSP only allows `https:` URLs from other origins.
 
 - The extension copies a bundled player into the editor's `out/vs/code/browser/workbench/background-video/` folder.
   It also adds a `<script>` tag to `workbench.html`, which the page's `script-src 'self'` CSP allows.
-  An editor update restores `workbench.html`, and the next workspace start (or activation) adds the tag again. See [Installing the page scripts before the editor starts](../../README.md#installing-the-page-scripts-before-the-editor-starts).
+  An editor update restores `workbench.html`, and the next activation adds the tag again. A window that is already open gets the player from the Player pane. See [Page scripts without a reload](../../README.md#page-scripts-without-a-reload).
 - Everything except the sound runs in one Web Worker per window (`engine-worker.js`), so a busy editor can't hold up the picture.
   The worker reads the file with HTTP range requests through [mediabunny](https://mediabunny.dev), decodes it with WebCodecs, and draws each frame to an `OffscreenCanvas` on the worker's own animation frames.
   In Safari 27 and Chrome 158 on a Mac, the worker drew every frame on time while the page's main thread was blocked for 2 seconds.

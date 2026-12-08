@@ -6,4 +6,4 @@ Build, test and layout: [README.md](README.md). How the video player works: [ext
 - Never test against the user's live code-server; use an isolated code-server with its own `--user-data-dir` and `--extensions-dir`.
 - The two extensions must stay independent: no commands, events or shared page state between them. Each page script makes its own `createSeeThrough(owner)`; only the fixed `Z_INDEX` levels are shared.
 - The built-in worker is the only player. libmedia and Wasm-Player (0.9) lagged the editor in Safari fullscreen and were removed; don't change the worker path without measuring in real Safari.
-- No extension may need a reload in a Coder workspace: page scripts are installed before code-server starts by `dist/install-page.js` (root README). Keep an unchanged `workbench.html` block in place, or the two extensions prompt in turn.
+- No extension may need a reload: each pane adds its page script to the open page (`shared/pane/page-script.js`, root README), and no Coder-Workspaces start-up step is wanted. Keep an unchanged `workbench.html` block in place.

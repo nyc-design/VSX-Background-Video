@@ -1,5 +1,4 @@
-// Where the page script and the pictures go in the editor, used by activation (extension.js) and by
-// install-page.js.
+// Where the page script and the pictures go in the editor.
 const path = require('node:path');
 const { workbenchDir } = require('../../../shared/host/page-install.js');
 

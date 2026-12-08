@@ -11,7 +11,6 @@ const { SavedImagesView } = require('./saved-view.js');
 const { PAGE_FOLDER, CACHE_FOLDER, pageOptions, cacheDirOf } = require('./page-script.js');
 
 const NAME = 'Background Images';
-const installOptions = (context) => pageOptions(context.extensionPath);
 const cacheDir = () => cacheDirOf(vscode.env.appRoot);
 const reportErrors = (action) => workbench.reportErrors(NAME, action);
 
@@ -28,8 +27,12 @@ async function pickArea(title) {
 
 function activate(context) {
   const store = new Store(context.globalStorageUri.fsPath);
-  // Set by Remove from Editor, so neither activation nor the workspace's start-up puts the page script back.
-  const removed = workbench.removedFlag(context, 'pageRemoved');
+  // Set by Remove from Editor, so activation doesn't put the page script back.
+  const removed = {
+    get: () => context.globalState.get('pageRemoved', false),
+    set: (value) => context.globalState.update('pageRemoved', value),
+  };
+  const pageScript = workbench.createPageScript(NAME, pageOptions(context.extensionPath), [PAGE_FOLDER, CACHE_FOLDER]);
   const cache = new ImageCache(cacheDir, store);
   let state = store.read();
   // The last sync's result: the page's layers and the images that couldn't be fetched.
@@ -38,6 +41,11 @@ function activate(context) {
 
   let view = null;
   const postState = () => view?.webview.postMessage({ type: 'state', state, layers: synced.layers, failures: synced.failures, sources: synced.sources });
+  // The pane adds the page script to the open page, then sends it the layers again.
+  const postPageScript = () => {
+    const message = pageScript.paneMessage();
+    if (message) view?.webview.postMessage(message);
+  };
 
   // Fetches what the state needs into the editor's image folder and sends the layers to this window's
   // page through the pane. Syncs run one at a time, so a second change waits for the first to finish.
@@ -66,8 +74,9 @@ function activate(context) {
   // while hidden.
   async function beforeChange() {
     if (removed.get()) {
-      removed.set(false);
-      workbench.installAndOfferReload(NAME, installOptions(context));
+      await removed.set(false);
+      pageScript.install();
+      postPageScript();
       await terminalClear.keepTerminalClear();
     }
     if (!view) await vscode.commands.executeCommand('backgroundImages.pane.focus');
@@ -144,7 +153,11 @@ function activate(context) {
       view = webviewView;
       loadPane(context, webviewView.webview);
       webviewView.webview.onDidReceiveMessage((message) => reportErrors(async () => {
-        if (message.type === 'ready') postState();
+        if (message.type === 'ready') {
+          postPageScript();
+          postState();
+        }
+        if (message.type === 'pageScript' && !message.added) pageScript.paneCouldNotAdd();
         if (message.type === 'change') await handlePaneChange(message);
         if (message.type === 'upload') await upload(message);
       }));
@@ -196,14 +209,14 @@ function activate(context) {
     await sync();
   });
   register('backgroundImages.uninstall', async () => {
-    workbench.uninstallPageScript(PAGE_FOLDER, [PAGE_FOLDER, CACHE_FOLDER]);
-    removed.set(true);
+    pageScript.remove();
+    await removed.set(true);
     await terminalClear.releaseTerminalClear();
     const choice = await vscode.window.showInformationMessage(`${NAME} was removed from the editor. Reload to finish. Changing the images adds it back.`, 'Reload');
     if (choice) vscode.commands.executeCommand('workbench.action.reloadWindow');
   });
 
-  if (!removed.get()) workbench.installAndOfferReload(NAME, installOptions(context));
+  if (!removed.get()) pageScript.install();
   context.subscriptions.push(terminalClear.watchTerminalClear(reportErrors, () => !removed.get()));
   sync();
 }

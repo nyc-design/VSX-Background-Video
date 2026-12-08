@@ -1,7 +1,6 @@
-// The extension host's side of page-install.js: the editor's app root comes from the vscode API, and a
-// change the open page can't see yet is offered as a reload. A workspace that runs each extension's
-// install-page.js before the editor starts (see the root README) has the script in place already, so
-// activation finds nothing to change and shows no prompt.
+// The extension host's side of page-install.js: the editor's app root comes from the vscode API.
+// The page script reaches the open page through the extension's pane (shared/pane/page-script.js), so
+// no reload is needed; workbench.html's <script> tag covers the editor's later page loads.
 const vscode = require('vscode');
 const pageInstall = require('./page-install.js');
 
@@ -10,31 +9,37 @@ const workbenchDir = () => pageInstall.workbenchDir(vscode.env.appRoot);
 const installPageScript = (options) => pageInstall.installPageScript({ appRoot: vscode.env.appRoot, ...options });
 const uninstallPageScript = (folder, folders) => pageInstall.uninstallPageScript({ appRoot: vscode.env.appRoot, folder, folders });
 
-// Remove from Editor's flag, a file in the extension's global storage that install-page.js reads too.
-// Earlier versions kept it in globalState under legacyKey, e.g. 'playerRemoved', which is moved once.
-function removedFlag(context, legacyKey) {
-  const storageDir = context.globalStorageUri.fsPath;
-  if (context.globalState.get(legacyKey)) {
-    pageInstall.setRemoved(storageDir, true);
-    context.globalState.update(legacyKey, undefined);
-  }
-  return { get: () => pageInstall.isRemoved(storageDir), set: (removed) => pageInstall.setRemoved(storageDir, removed) };
-}
-
-// Installs the page script and offers a reload when workbench.html changed. name is shown, e.g. 'Background Video'.
-function installAndOfferReload(name, options) {
-  let changed = false;
-  try {
-    changed = installPageScript(options);
-  } catch (error) {
-    vscode.window.showErrorMessage(`${name} could not install its page script into ${workbenchDir()}: ${error.message}`);
-    return;
-  }
-  if (changed) {
-    vscode.window.showInformationMessage(`${name} was added to the editor. Reload to start it.`, 'Reload').then((choice) => {
-      if (choice) vscode.commands.executeCommand('workbench.action.reloadWindow');
-    });
-  }
+// One extension's page script. name is shown, e.g. 'Background Video'; folders are removed with it,
+// e.g. ['background-images', 'background-images-cache'].
+function createPageScript(name, options, folders) {
+  // The last install's { changed, path }, or null when it isn't installed.
+  let installed = null;
+  let reloadOffered = false;
+  return {
+    install() {
+      try {
+        installed = installPageScript(options);
+      } catch (error) {
+        installed = null;
+        vscode.window.showErrorMessage(`${name} could not install its page script into ${workbenchDir()}: ${error.message}`);
+      }
+    },
+    remove() {
+      installed = null;
+      uninstallPageScript(options.folder, folders);
+    },
+    // What the pane is sent so it adds the script to the open page, or null when there is nothing to add.
+    paneMessage: () => installed && { type: 'pageScript', path: installed.path },
+    // The pane couldn't reach the page, as in VS Code Web, whose webviews are cross-origin. Then only
+    // a reload runs a script that wasn't in workbench.html when the page loaded.
+    paneCouldNotAdd() {
+      if (!installed?.changed || reloadOffered) return;
+      reloadOffered = true;
+      vscode.window.showInformationMessage(`${name} was added to the editor. Reload to start it.`, 'Reload').then((choice) => {
+        if (choice) vscode.commands.executeCommand('workbench.action.reloadWindow');
+      });
+    },
+  };
 }
 
 // Shows failures instead of dropping them. For example, VS Code refuses every settings
@@ -49,4 +54,4 @@ async function reportErrors(name, action) {
   }
 }
 
-module.exports = { workbenchDir, installPageScript, uninstallPageScript, removedFlag, installAndOfferReload, reportErrors };
+module.exports = { workbenchDir, installPageScript, uninstallPageScript, createPageScript, reportErrors };

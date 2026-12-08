@@ -52,13 +52,13 @@ afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
 test('a rebuild with the same version replaces the player and its script URL', () => {
   build({ 'player.js': 'one', 'chunk-A.js': 'a' });
-  assert.equal(extension.installPlayer(fakeContext()), true);
+  assert.equal(extension.installPlayer(fakeContext()).changed, true);
   const first = scriptVersion();
   assert.match(first, /^[0-9a-f]{16}$/);
-  assert.equal(extension.installPlayer(fakeContext()), false);
+  assert.deepEqual(extension.installPlayer(fakeContext()), { changed: false, path: `background-video/player.js?v=${first}` });
 
   build({ 'player.js': 'two', 'chunk-A.js': 'a' });
-  assert.equal(extension.installPlayer(fakeContext()), true);
+  assert.equal(extension.installPlayer(fakeContext()).changed, true);
   assert.notEqual(scriptVersion(), first);
   assert.equal(fs.readFileSync(path.join(playerDir(), 'player.js'), 'utf8'), 'two');
   assert.equal(html().match(/background-video-start/g).length, 1);
@@ -202,14 +202,29 @@ test('Remove Player from Editor stays removed after a reload until a video is op
   await opened;
   assert.deepEqual(state.errors, []);
   assert.match(html(), /background-video-start/);
-  assert.equal(fs.existsSync(path.join(root, 'globalStorage', 'page-removed')), false);
+  assert.equal(remembered.get('playerRemoved'), false);
+  // The pane is told again, so it adds the restored player to the open page.
+  assert.equal(view.posted.filter((message) => message.type === 'pageScript').length, 1);
 });
 
-test('Remove Player from Editor set by an earlier version is kept, in the file install-page.js reads', () => {
+test('the pane gets the player\'s path to add to the open page, and a reload is offered only if it can\'t', async () => {
   build({ 'player.js': 'one' });
-  extension.activate(fakeContext(new Map([['playerRemoved', true]])));
-  assert.doesNotMatch(html(), /background-video-start/);
-  assert.ok(fs.existsSync(path.join(root, 'globalStorage', 'page-removed')));
+  fs.mkdirSync(path.join(extensionPath, 'media'), { recursive: true });
+  fs.copyFileSync(path.join(repoRoot, 'media', 'pane.html'), path.join(extensionPath, 'media', 'pane.html'));
+  extension.activate(fakeContext());
+  assert.deepEqual(state.infos, []);
+  const view = fakeView();
+  state.webviewProviders['backgroundVideo.pane'].resolveWebviewView(view);
+  await view.receive({ type: 'ready' });
+  assert.deepEqual(view.posted.find((message) => message.type === 'pageScript'), { type: 'pageScript', path: `background-video/player.js?v=${scriptVersion()}` });
+
+  await view.receive({ type: 'pageScript', added: true });
+  assert.deepEqual(state.infos, []);
+  // VS Code Web's webviews are cross-origin, so its pane can't reach the page.
+  await view.receive({ type: 'pageScript', added: false });
+  await view.receive({ type: 'pageScript', added: false });
+  assert.equal(state.infos.length, 1);
+  assert.match(state.infos[0][0], /Reload to start it/);
 });
 
 test('Toggle See-through UI and Show or Hide Video switch only the video\'s settings', async () => {

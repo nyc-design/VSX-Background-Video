@@ -9,8 +9,7 @@ const { DISPLAY_KEYS, PLAYER_NOT_RUNNING, SKIP_BACK_SECONDS, SKIP_FORWARD_SECOND
 const { OLD_IMAGES_FOLDER, PLAYER_FOLDER, playerOptions } = require('./page-script.js');
 
 const NAME = 'Background Video';
-const installOptions = (context) => playerOptions(context.extensionPath);
-const installPlayer = (context) => workbench.installPageScript(installOptions(context));
+const installPlayer = (context) => workbench.installPageScript(playerOptions(context.extensionPath));
 const uninstallPlayer = () => workbench.uninstallPageScript(PLAYER_FOLDER, [PLAYER_FOLDER, OLD_IMAGES_FOLDER]);
 const reportErrors = (action) => workbench.reportErrors(NAME, action);
 
@@ -61,7 +60,8 @@ async function settleWithin(milliseconds, fallback, start) {
 // postMessage (see src/pane.js). The extension saves what should persist, and sends
 // this window's commands (Library clicks, palette commands) through the pane, the
 // only path that reaches this window's page and no other.
-function createPaneProvider(context, settings, handlers) {
+// player is the page script (workbench.createPageScript); the pane adds it to the open page.
+function createPaneProvider(context, settings, handlers, player) {
   let view = null;
   // True once the pane's script listens for messages; VS Code drops messages posted before that.
   let ready = false;
@@ -77,6 +77,10 @@ function createPaneProvider(context, settings, handlers) {
     const config = settings();
     post({ type: 'settings', settings: Object.fromEntries(['url', 'shortcuts', ...DISPLAY_KEYS].map((key) => [key, config.get(key)])) });
   };
+  const postPageScript = () => {
+    const message = player?.paneMessage();
+    if (message) post(message);
+  };
   return {
     resolveWebviewView(webviewView) {
       view = webviewView;
@@ -88,7 +92,9 @@ function createPaneProvider(context, settings, handlers) {
           ready = true;
           for (const resolve of waitingForReady.splice(0)) resolve();
           postSettings();
+          postPageScript();
         }
+        if (message.type === 'pageScript' && !message.added) player?.paneCouldNotAdd();
         if (message.type === 'relayed') {
           relayAnswers.get(message.id)?.(message);
           relayAnswers.delete(message.id);
@@ -107,6 +113,7 @@ function createPaneProvider(context, settings, handlers) {
       });
     },
     postSettings,
+    postPageScript,
     isReady: () => ready,
     // A collapsed pane isn't loaded, so it is opened first and the command waits for its script.
     // The pane answers each command once the page has it, so a lost one shows an error.
@@ -136,14 +143,19 @@ function activate(context) {
   const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   statusBar.command = 'backgroundVideo.togglePlay';
   context.subscriptions.push(statusBar);
-  // Set by Remove Player from Editor, so neither activation nor the workspace's start-up puts the player back.
-  const removed = workbench.removedFlag(context, 'playerRemoved');
+  // Set by Remove Player from Editor, so activation doesn't put the player back.
+  const removed = {
+    get: () => context.globalState.get('playerRemoved', false),
+    set: (value) => context.globalState.update('playerRemoved', value),
+  };
+  const player = workbench.createPageScript(NAME, playerOptions(context.extensionPath), [PLAYER_FOLDER, OLD_IMAGES_FOLDER]);
 
   // Opening a video after Remove Player from Editor puts the player back.
   async function restorePlayer() {
     if (!removed.get()) return;
-    removed.set(false);
-    workbench.installAndOfferReload(NAME, installOptions(context));
+    await removed.set(false);
+    player.install();
+    pane.postPageScript();
     await terminalClear.keepTerminalClear();
   }
 
@@ -161,7 +173,7 @@ function activate(context) {
       statusBar.show();
     },
   };
-  const pane = createPaneProvider(context, settings, handlers);
+  const pane = createPaneProvider(context, settings, handlers, player);
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider('backgroundVideo.pane', pane, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.window.createTreeView('backgroundVideo.library', { treeDataProvider: library, showCollapseAll: true }),
@@ -206,8 +218,8 @@ function activate(context) {
   register('backgroundVideo.removeSource', (node) => library.removeSource(node));
   register('backgroundVideo.refreshLibrary', () => library.refresh());
   register('backgroundVideo.uninstall', async () => {
-    uninstallPlayer();
-    removed.set(true);
+    player.remove();
+    await removed.set(true);
     await terminalClear.releaseTerminalClear();
     // The page keeps the loaded player until it reloads, so stop its video now rather than
     // requiring a reload. A pane that isn't open has no player to stop in this window.
@@ -224,7 +236,7 @@ function activate(context) {
     if (event.affectsConfiguration('backgroundVideo')) pane.postSettings();
   }));
 
-  if (!removed.get()) workbench.installAndOfferReload(NAME, installOptions(context));
+  if (!removed.get()) player.install();
   context.subscriptions.push(terminalClear.watchTerminalClear(reportErrors, () => !removed.get()));
   fs.rmSync(path.join(workbench.workbenchDir(), OLD_IMAGES_FOLDER), { recursive: true, force: true });
 }

@@ -13,11 +13,10 @@ async function buildExtension(folder, page) {
   rmSync(at('dist'), { recursive: true, force: true });
   cpSync('LICENSE', at('LICENSE'));
 
-  // Runs in the extension host, and install-page.js runs under plain Node before the editor starts.
-  // Dependencies (webdav, file-type) are bundled, because the VSIX ships without node_modules.
+  // Runs in the extension host. Dependencies (webdav, file-type) are bundled, because the VSIX ships without node_modules.
   await esbuild.build({
-    entryPoints: [at('src/extension.js'), at('src/install-page.js')],
-    outdir: at('dist'),
+    entryPoints: [at('src/extension.js')],
+    outfile: at('dist/extension.js'),
     bundle: true,
     platform: 'node',
     format: 'cjs',

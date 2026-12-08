@@ -23,9 +23,6 @@
     "onStartupFinished"
   ],
   "main": "./dist/extension.js",
-  "codeServer": {
-    "installPage": "./dist/install-page.js"
-  },
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": true
