@@ -1,5 +1,5 @@
-// A stand-in for the `vscode` and `webdav` modules, so src/extension.js and src/library.js
-// load under node --test. Tests change `state` to script the user's answers and failures.
+// A stand-in for the `vscode` and `webdav` modules, so each extension's src/extension.js loads
+// under node --test. state.config holds settings by full key, e.g. 'backgroundVideo.webdavSources'. Tests change `state` to script the user's answers and failures.
 import Module from 'node:module';
 
 export const state = {};
@@ -8,15 +8,21 @@ export function resetState(overrides = {}) {
   for (const key of Object.keys(state)) delete state[key];
   Object.assign(state, {
     appRoot: '',
-    config: { webdavSources: [] },
+    config: { 'backgroundVideo.webdavSources': [] },
     failConfigUpdate: false,
     secrets: new Map(),
     inputs: [],
+    quickPicks: [],
+    configListeners: [],
+    themeKind: 2,
+    themeListeners: [],
     warningChoice: undefined,
     warnings: [],
     infos: [],
     errors: [],
     executed: [],
+    // What another extension's command returns, e.g. { 'backgroundImages.isEnabled': true }.
+    commandResults: {},
     registered: {},
     webviewProviders: {},
     listings: [],
@@ -49,25 +55,49 @@ const vscode = {
   },
   TreeItemCollapsibleState: { None: 0, Collapsed: 1 },
   ConfigurationTarget: { Global: 1 },
+  ColorThemeKind: { Light: 1, Dark: 2, HighContrast: 3, HighContrastLight: 4 },
+  ProgressLocation: { Notification: 15 },
   StatusBarAlignment: { Right: 2 },
-  Uri: { joinPath: (base, ...parts) => ({ toString: () => [String(base), ...parts].join('/') }) },
+  Uri: {
+    joinPath: (base, ...parts) => ({ toString: () => [String(base), ...parts].join('/') }),
+    file: (fsPath) => ({ fsPath, toString: () => `file://${fsPath}` }),
+  },
   env: {
     get appRoot() {
       return state.appRoot;
     },
   },
   workspace: {
-    getConfiguration: () => ({
-      get: (key, fallback) => state.config[key] ?? fallback,
+    getConfiguration: (section) => ({
+      get: (key, fallback) => state.config[`${section}.${key}`] ?? fallback,
+      inspect: (key) => ({ globalValue: state.config[`${section}.${key}`] }),
       async update(key, value) {
         if (state.failConfigUpdate) throw new Error('Unable to write into user settings');
-        state.config[key] = value;
+        const changed = `${section}.${key}`;
+        state.config[changed] = value;
+        for (const listener of state.configListeners) listener({ affectsConfiguration: (section) => changed === section || changed.startsWith(`${section}.`) });
       },
     }),
-    onDidChangeConfiguration: () => ({ dispose() {} }),
+    onDidChangeConfiguration(listener) {
+      state.configListeners.push(listener);
+      return { dispose() {} };
+    },
   },
   window: {
+    get activeColorTheme() {
+      return { kind: state.themeKind };
+    },
+    onDidChangeActiveColorTheme(listener) {
+      state.themeListeners.push(listener);
+      return { dispose() {} };
+    },
     showInputBox: async () => state.inputs.shift(),
+    // Picks the item whose value is next in state.quickPicks, or cancels.
+    async showQuickPick(items) {
+      const value = state.quickPicks.shift();
+      return items.find((item) => item.value === value);
+    },
+    withProgress: (options, task) => task(),
     async showWarningMessage(...args) {
       state.warnings.push(args);
       return state.warningChoice;
@@ -90,6 +120,7 @@ const vscode = {
   commands: {
     async executeCommand(...args) {
       state.executed.push(args);
+      return state.commandResults[args[0]];
     },
     registerCommand(id, handler) {
       state.registered[id] = handler;

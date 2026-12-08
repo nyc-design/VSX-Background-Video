@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src {{cspSource}}; style-src {{cspSource}} 'unsafe-inline'; font-src {{cspSource}};">
+  <link rel="stylesheet" href="{{codicons}}" id="vscode-codicon-stylesheet">
+  <link rel="stylesheet" href="{{base}}">
+  <link rel="stylesheet" href="{{style}}">
+</head>
+<body>
+  <div class="group">
+    <vscode-checkbox id="enabled" label="Show images"></vscode-checkbox>
+    <div class="help">Every window and workspace shows the same images. Ctrl+Alt+H hides them in this browser.</div>
+    <vscode-checkbox id="see-through" label="See-through UI"></vscode-checkbox>
+    <div class="help">Draws the images behind the UI and clears the theme's backgrounds. Off draws them over the UI. Ctrl+Alt+S switches it.</div>
+  </div>
+
+  <details class="section" open>
+    <summary><span class="codicon codicon-chevron-right"></span>Images</summary>
+    <div class="group">
+      <vscode-label for="area">Area</vscode-label>
+      <vscode-single-select id="area"></vscode-single-select>
+      <ul id="image-list" class="image-list"></ul>
+      <form id="url-form" class="field-form">
+        <vscode-textfield id="url" class="field" placeholder="Image or video URL">
+          <vscode-icon slot="content-after" id="add-url" name="add" action-icon label="Add" title="Add"></vscode-icon>
+        </vscode-textfield>
+      </form>
+      <vscode-button id="upload" icon="cloud-upload" secondary>Upload…</vscode-button>
+      <input id="file" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/avif,image/bmp,video/mp4,video/webm,video/quicktime" multiple hidden>
+      <div id="status" class="status"></div>
+      <div class="help">Or drop files on this pane. Short videos (MP4 or WebM) loop silently, like an animated image. Uploads are saved for every workspace; the save icon keeps a copy of a URL's file too.</div>
+      <vscode-label for="opacity">Opacity <span id="opacity-value" class="value"></span></vscode-label>
+      <input id="opacity" class="slider" type="range" min="0" max="1" step="0.01">
+      <vscode-label for="fit">Fit</vscode-label>
+      <vscode-single-select id="fit"></vscode-single-select>
+      <vscode-checkbox id="rotate" label="Rotate through the images"></vscode-checkbox>
+      <vscode-label for="interval">Every <span id="interval-value" class="value"></span></vscode-label>
+      <input id="interval" class="slider" type="range" min="0" max="8" step="1" value="4">
+    </div>
+  </details>
+
+  <script src="{{script}}"></script>
+</body>
+</html>

@@ -1,0 +1,20 @@
+/* The Player pane's own parts; the shared look is in shared/pane/base.css. */
+#open-form, .now-playing { padding: 0 20px; }
+#open-form { margin: 4px 0 10px; }
+.title {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  margin-bottom: 4px;
+}
+.transport { margin: 0 -4px 2px; }
+.times {
+  display: flex;
+  justify-content: space-between;
+  color: var(--vscode-descriptionForeground);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+}
+.status { margin: 6px 0 10px; color: var(--vscode-descriptionForeground); white-space: pre-wrap; }
+.status:empty { display: none; }
+.status.error { color: var(--vscode-errorForeground); }
