@@ -6,6 +6,11 @@
 //
 // Nothing here runs while see-through is off. While it is on, the page reacts only to events:
 // a theme change, and a webview frame loading.
+//
+// Each page script (Background Video's player, Background Images) makes its own instance with
+// createSeeThrough(owner), with its own <style>, filters and webview sheets. Its rules only reach the
+// parts its pictures cover, so the two never undo each other: identical rules from both are harmless,
+// and turning one off leaves the other's in place.
 const SURFACES = [
   'editor.background',
   'editorGutter.background',
@@ -58,89 +63,72 @@ export function seeThroughDeclarations(variables) {
   return declarations.join('');
 }
 
-// A few containers are painted by VS Code with the theme's color itself, not its variable, so they are
-// cleared directly. All of them are parts of the shell layout.
-const FIXED_BACKGROUNDS = [
-  '.monaco-workbench',
-  '.monaco-workbench .monaco-grid-view',
-  '.monaco-workbench .part',
-  '.monaco-workbench .part > .content',
-  '.monaco-workbench .split-view-view',
-  '.monaco-workbench .editor-group-container',
-  '.monaco-workbench .editor-container',
-  '.monaco-workbench .part.editor .title',
-  '.monaco-workbench .part.editor .title .tabs-and-actions-container',
-  '.monaco-workbench .part.editor .title .tab',
-  '.monaco-workbench .part.editor .title .tab-fill',
-  '.monaco-workbench .minimap',
-  '.monaco-workbench .monaco-editor',
-  '.monaco-workbench .monaco-editor .margin',
-  '.monaco-workbench .monaco-editor-background',
-  '.monaco-workbench .monaco-editor .inputarea.ime-input',
-  '.monaco-workbench .xterm .xterm-viewport',
+// The shell layout around the parts, cleared whenever any area is covered. Where no part paints over
+// them (the gaps between parts) the page's black backing shows.
+const ANCESTORS = ['.monaco-workbench', '.monaco-workbench .monaco-grid-view', '.monaco-workbench .split-view-view'];
+// Containers inside a covered area that VS Code paints with the theme's color itself, not its
+// variable, so they are cleared directly.
+const AREA_BACKGROUNDS = [
+  '.editor-group-container',
+  '.editor-container',
+  '.minimap',
+  '.monaco-editor',
+  '.monaco-editor .margin',
+  '.monaco-editor-background',
+  '.monaco-editor .inputarea.ime-input',
+  '.xterm .xterm-viewport',
 ];
+const EDITOR_TITLE = ['.title', '.title .tabs-and-actions-container', '.title .tab', '.title .tab-fill'];
 // Widgets VS Code paints with a theme color's value rather than its variable. Each is pointed back at
 // its variable, which the see-through declarations have already rewritten.
-const INLINE_PAINTS = {
-  '.monaco-workbench .terminal.xterm': 'terminal.background',
-  '.monaco-workbench .xterm .xterm-scrollable-element': 'terminal.background',
-  '.monaco-workbench .notifications-center-header': 'notificationCenterHeader.background',
-  '.monaco-workbench .notification-toast': 'notifications.background',
-};
+const INLINE_PAINTS = { '.terminal.xterm': 'terminal.background', '.xterm .xterm-scrollable-element': 'terminal.background' };
+// Notifications float over the whole window, so only a full-window picture makes them see-through.
+const WINDOW_INLINE_PAINTS = { '.notifications-center-header': 'notificationCenterHeader.background', '.notification-toast': 'notifications.background' };
 // Canvases that paint a theme background into their pixels, which CSS can't clear, so an SVG filter
 // keys that color out (see updateKeys). colors lists the theme colors the canvas uses, first set wins.
 // The minimap and the overview ruler (the strip under the scroll bar) paint the editor background.
 const KEYED_CANVASES = [
-  { id: 'background-view-editor-key', colors: ['editor.background'], selectors: ['.monaco-workbench .minimap canvas:not(.minimap-decorations-layer)', '.monaco-workbench .monaco-editor .decorationsOverviewRuler'] },
+  { name: 'editor-key', colors: ['editor.background'], selectors: ['.minimap canvas:not(.minimap-decorations-layer)', '.monaco-editor .decorationsOverviewRuler'] },
 ];
-// VS Code paints tabs and the current line from the theme service (inline styles and
-// theme rules, not variables), so they need their own !important rules.
-const SEE_THROUGH_RULES = `${FIXED_BACKGROUNDS.join(',\n')} { background-color: transparent !important; }
-${Object.entries(INLINE_PAINTS).map(([selector, key]) => `${selector} { background-color: var(${variableOf(key)}) !important; }`).join('\n')}
-.monaco-workbench .part.editor .title .tab.active { background-color: var(${variableOf('tab.activeBackground')}) !important; }
-.monaco-workbench .monaco-editor .view-overlays .current-line,
-.monaco-workbench .monaco-editor .margin-view-overlays .current-line { background-color: #ffffff12 !important; }
-${KEYED_CANVASES.map(({ id, selectors }) => `${selectors.join(',\n')} { filter: url(#${id}); }`).join('\n')}`;
+const filterId = (owner, name) => `background-view-${owner}-${name}`;
+// Marks each instance's <style>, so no instance mistakes another's for the theme's.
+const STYLE_ATTRIBUTE = 'data-background-view-see-through';
 
-// The page's own elements and observers, made the first time see-through turns on.
-let seeThroughStyle = null;
-// Each keyed canvas's filter matrix and the color it keys, by filter id.
-const keys = new Map();
-// A theme change rewrites the theme's <style>, and the stylesheet is rebuilt from it.
-let themeObserver = null;
-// VS Code sends a webview a new theme by rewriting its <html style>.
-let webviewThemeObserver = null;
-function createElements() {
-  themeObserver = new MutationObserver(() => applyTheme());
-  webviewThemeObserver = new MutationObserver((records) => {
-    for (const { target } of records) coverWebview(target.ownerDocument, true);
-  });
-  seeThroughStyle = document.createElement('style');
-  document.head.append(seeThroughStyle);
-  // One SVG filter per keyed canvas, which turns pixels near the background's luminance transparent
-  // and keeps the rest (code shapes, error marks, terminal text) opaque.
-  const SVG = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(SVG, 'svg');
-  svg.setAttribute('width', '0');
-  svg.setAttribute('height', '0');
-  svg.style.position = 'absolute';
-  for (const { id } of KEYED_CANVASES) {
-    const filter = document.createElementNS(SVG, 'filter');
-    filter.id = id;
-    filter.setAttribute('color-interpolation-filters', 'sRGB');
-    const matrix = document.createElementNS(SVG, 'feColorMatrix');
-    matrix.setAttribute('type', 'matrix');
-    filter.append(matrix);
-    svg.append(filter);
-    keys.set(id, { matrix, color: '' });
-  }
-  document.body.append(svg);
+// The page's stylesheet for the covered areas, e.g. Set { 'sidebar' } or Set { 'fullscreen' }, given
+// the theme's variables as [name, value] pairs. owner names this instance's filters.
+export function seeThroughRules(variables, covered, owner) {
+  const fullscreen = covered.has('fullscreen');
+  // Each covered area's root: the variables are rewritten there, and its containers cleared under it.
+  const roots = fullscreen ? ['.monaco-workbench'] : [...covered].map((part) => `.monaco-workbench .part.${part}`);
+  if (!roots.length) return '';
+  const parts = fullscreen ? ['.monaco-workbench .part'] : roots;
+  const editorCovered = fullscreen || covered.has('editor');
+  const under = (selectors) => roots.flatMap((root) => selectors.map((selector) => `${root} ${selector}`));
+  const paint = (paints) => Object.entries(paints).map(([selector, key]) => `${under([selector]).join(',\n')} { background-color: var(${variableOf(key)}) !important; }`);
+  const cleared = [
+    ...ANCESTORS,
+    ...parts.flatMap((part) => [part, `${part} > .content`]),
+    ...under(AREA_BACKGROUNDS),
+    ...(editorCovered ? EDITOR_TITLE.map((selector) => `.monaco-workbench .part.editor ${selector}`) : []),
+  ];
+  // VS Code paints tabs and the current line from the theme service (inline styles and theme rules,
+  // not variables), so they need their own !important rules.
+  return [
+    'body { background-color: #000 !important; }',
+    `${roots.join(',\n')} {${seeThroughDeclarations(variables)}}`,
+    `${cleared.join(',\n')} { background-color: transparent !important; }`,
+    ...paint(INLINE_PAINTS),
+    ...(fullscreen ? paint(WINDOW_INLINE_PAINTS) : []),
+    ...(editorCovered ? [`.monaco-workbench .part.editor .title .tab.active { background-color: var(${variableOf('tab.activeBackground')}) !important; }`] : []),
+    `${under(['.monaco-editor .view-overlays .current-line', '.monaco-editor .margin-view-overlays .current-line']).join(',\n')} { background-color: #ffffff12 !important; }`,
+    ...KEYED_CANVASES.map(({ name, selectors }) => `${under(selectors).join(',\n')} { filter: url(#${filterId(owner, name)}); }`),
+  ].join('\n');
 }
 
 // The <style> VS Code writes the theme's variables into.
 function themeStyle() {
   for (const style of document.querySelectorAll('style')) {
-    if (style !== seeThroughStyle && style.textContent.includes('--vscode-editor-background:')) return style;
+    if (!style.hasAttribute(STYLE_ATTRIBUTE) && style.textContent.includes('--vscode-editor-background:')) return style;
   }
   return null;
 }
@@ -152,10 +140,11 @@ const themeVariables = (style) => [...(style?.sheet?.cssRules ?? [])].flatMap((r
 
 // Sets each key filter to its canvas's background, read from the theme's own variables:
 // the see-through rules override them, so the computed style can't be used.
-function updateKeys(variables) {
+// keys holds each keyed canvas's filter matrix and the color it keys, by name.
+function updateKeys(keys, variables) {
   const theme = new Map(variables);
-  for (const { id, colors } of KEYED_CANVASES) {
-    const key = keys.get(id);
+  for (const { name, colors } of KEYED_CANVASES) {
+    const key = keys.get(name);
     const color = colors.map((name) => theme.get(variableOf(name))).find(Boolean);
     if (!color || color === key.color) continue;
     key.color = color;
@@ -171,63 +160,6 @@ function updateKeys(variables) {
   }
 }
 
-// Rebuilds the page's see-through stylesheet from the current theme.
-function applyTheme() {
-  const variables = themeVariables(themeStyle());
-  seeThroughStyle.textContent = `.monaco-workbench {${seeThroughDeclarations(variables)}}\n${SEE_THROUGH_RULES}\n${uncoveredPartRules(variables, coveredAreas)}`;
-  updateKeys(variables);
-}
-
-// Each workbench part with the theme color that fills it. A part with no picture under it (the editor
-// while only the side bar has an image, say) is filled with that color, so it looks as it does without
-// See-through instead of showing the page's black backing. The part also gets the theme's own surface
-// variables back, because VS Code paints some parts from them with more specific rules
-// (.monaco-workbench.floating-panels .part.panel, say).
-const PART_COLORS = {
-  editor: 'editor.background',
-  sidebar: 'sideBar.background',
-  auxiliarybar: 'sideBar.background',
-  panel: 'panel.background',
-  activitybar: 'activityBar.background',
-  statusbar: 'statusBar.background',
-  titlebar: 'titleBar.activeBackground',
-};
-export function uncoveredPartRules(variables, covered) {
-  if (covered.has('fullscreen')) return '';
-  const theme = new Map(variables);
-  const surfaces = variables
-    .filter(([name]) => SURFACE_VARIABLES.has(name))
-    .map(([name, value]) => `${name}: ${value} !important;`)
-    .join(' ');
-  return Object.entries(PART_COLORS)
-    .filter(([part, key]) => !covered.has(part) && theme.has(variableOf(key)))
-    .map(([part, key]) => `.monaco-workbench .part.${part} { ${surfaces} background-color: ${theme.get(variableOf(key))} !important; }`)
-    .join('\n');
-}
-
-// Webviews (extension panes such as this one, Pokechi or VS Code Pokémon) get the theme as
-// inline variables on their <html>. In code-server each is a same-origin host frame
-// (iframe.webview) holding a content frame, which VS Code replaces when the view's HTML changes.
-// The page adopts the same overrides into each content document, rebuilt when its theme changes.
-// Cross-origin webviews (VS Code Web) keep their colors.
-const webviewSheets = new WeakMap();
-function coverWebview(content, enabled) {
-  const root = content.documentElement;
-  let entry = webviewSheets.get(content);
-  if (!entry) {
-    if (!enabled) return;
-    entry = { sheet: new content.defaultView.CSSStyleSheet(), theme: null };
-    webviewSheets.set(content, entry);
-  }
-  const theme = root.getAttribute('style') ?? '';
-  if (enabled && entry.theme !== theme) {
-    entry.theme = theme;
-    entry.sheet.replaceSync(`html {${seeThroughDeclarations(vscodeVariables(root.style))}}\nhtml, body { background-color: transparent !important; }`);
-  }
-  const adopted = content.adoptedStyleSheets.includes(entry.sheet);
-  if (enabled && !adopted) content.adoptedStyleSheets = [...content.adoptedStyleSheets, entry.sheet];
-  if (!enabled && adopted) content.adoptedStyleSheets = content.adoptedStyleSheets.filter((existing) => existing !== entry.sheet);
-}
 // A cross-origin frame's document can't be read.
 const readDocument = (frame) => {
   try {
@@ -242,66 +174,138 @@ const webviewDocuments = () => [...document.querySelectorAll('iframe.webview')]
   .map(readDocument)
   .filter((content) => content?.documentElement);
 
-function coverFrame(frame) {
-  const content = readDocument(frame);
-  if (!content?.documentElement) return;
-  coverWebview(content, true);
-  webviewThemeObserver.observe(content.documentElement, { attributes: true, attributeFilter: ['style'] });
-}
-// A frame's load event doesn't bubble, but a capturing listener on its document hears it:
-// the page hears each host frame load, and each host document hears its content frames load.
-function watchWebviews(signal) {
-  const watched = new WeakSet();
-  const watchHost = (host) => {
-    const hostDocument = readDocument(host);
-    if (!hostDocument || watched.has(hostDocument)) return;
-    watched.add(hostDocument);
-    hostDocument.addEventListener('load', ({ target }) => { if (target.tagName === 'IFRAME') coverFrame(target); }, { capture: true, signal });
-    for (const frame of hostDocument.querySelectorAll('iframe')) coverFrame(frame);
-  };
-  document.addEventListener('load', ({ target }) => { if (target.matches?.('iframe.webview')) watchHost(target); }, { capture: true, signal });
-  for (const host of document.querySelectorAll('iframe.webview')) watchHost(host);
-}
+// A page script's see-through, e.g. createSeeThrough('video').set(true, new Set(['editor'])).
+export function createSeeThrough(owner) {
+  // The instance's own elements and observers, made the first time it turns on.
+  let seeThroughStyle = null;
+  const keys = new Map();
+  // A theme change rewrites the theme's <style>, and the stylesheet is rebuilt from it.
+  let themeObserver = null;
+  // VS Code sends a webview a new theme by rewriting its <html style>.
+  let webviewThemeObserver = null;
+  // Aborted when see-through turns off, which removes the webview listeners.
+  let watching = null;
+  // The areas with a picture under them, e.g. Set { 'editor', 'sidebar' } or Set { 'fullscreen' }.
+  let coveredAreas = new Set();
 
-// Watches the theme's <style> for theme changes. Cached pictures can turn see-through on before
-// VS Code writes that <style>, so until it appears the page waits for it in <head>.
-function observeTheme(signal) {
-  const observe = (style) => themeObserver.observe(style, { childList: true, characterData: true, subtree: true });
-  const style = themeStyle();
-  if (style) return observe(style);
-  const waiting = new MutationObserver(() => {
-    const found = themeStyle();
-    if (!found) return;
-    waiting.disconnect();
-    applyTheme();
-    observe(found);
-  });
-  waiting.observe(document.head, { childList: true, subtree: true, characterData: true });
-  signal.addEventListener('abort', () => waiting.disconnect(), { once: true });
-}
-
-// Aborted when see-through turns off, which removes the webview listeners.
-let watching = null;
-// The areas with a picture under them, e.g. Set { 'editor', 'sidebar' } or Set { 'fullscreen' }.
-let coveredAreas = new Set(['fullscreen']);
-
-export function setSeeThrough(enabled, covered = new Set(['fullscreen'])) {
-  const coveredChanged = [...covered].sort().join() !== [...coveredAreas].sort().join();
-  coveredAreas = new Set(covered);
-  if (enabled && watching && coveredChanged) applyTheme();
-  if (enabled === Boolean(watching)) return;
-  if (enabled) {
-    if (!seeThroughStyle) createElements();
-    watching = new AbortController();
-    applyTheme();
-    observeTheme(watching.signal);
-    watchWebviews(watching.signal);
-  } else {
-    watching.abort();
-    watching = null;
-    themeObserver.disconnect();
-    webviewThemeObserver.disconnect();
-    seeThroughStyle.textContent = '';
-    for (const content of webviewDocuments()) coverWebview(content, false);
+  function createElements() {
+    themeObserver = new MutationObserver(() => applyTheme());
+    webviewThemeObserver = new MutationObserver((records) => {
+      for (const { target } of records) coverWebview(target.ownerDocument, true);
+    });
+    seeThroughStyle = document.createElement('style');
+    seeThroughStyle.setAttribute(STYLE_ATTRIBUTE, owner);
+    document.head.append(seeThroughStyle);
+    // One SVG filter per keyed canvas, which turns pixels near the background's luminance transparent
+    // and keeps the rest (code shapes, error marks, terminal text) opaque.
+    const SVG = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(SVG, 'svg');
+    svg.setAttribute('width', '0');
+    svg.setAttribute('height', '0');
+    svg.style.position = 'absolute';
+    for (const { name } of KEYED_CANVASES) {
+      const filter = document.createElementNS(SVG, 'filter');
+      filter.id = filterId(owner, name);
+      filter.setAttribute('color-interpolation-filters', 'sRGB');
+      const matrix = document.createElementNS(SVG, 'feColorMatrix');
+      matrix.setAttribute('type', 'matrix');
+      filter.append(matrix);
+      svg.append(filter);
+      keys.set(name, { matrix, color: '' });
+    }
+    document.body.append(svg);
   }
+
+  // Rebuilds the instance's stylesheet from the current theme.
+  function applyTheme() {
+    const variables = themeVariables(themeStyle());
+    seeThroughStyle.textContent = seeThroughRules(variables, coveredAreas, owner);
+    updateKeys(keys, variables);
+  }
+
+  // Webviews (extension panes such as this one, Pokechi or VS Code Pokémon) get the theme as
+  // inline variables on their <html>. In code-server each is a same-origin host frame
+  // (iframe.webview) holding a content frame, which VS Code replaces when the view's HTML changes.
+  // The instance adopts the same overrides into each content document, rebuilt when its theme changes.
+  // Cross-origin webviews (VS Code Web) keep their colors.
+  const webviewSheets = new WeakMap();
+  function coverWebview(content, enabled) {
+    const root = content.documentElement;
+    let entry = webviewSheets.get(content);
+    if (!entry) {
+      if (!enabled) return;
+      entry = { sheet: new content.defaultView.CSSStyleSheet(), theme: null };
+      webviewSheets.set(content, entry);
+    }
+    const theme = root.getAttribute('style') ?? '';
+    if (enabled && entry.theme !== theme) {
+      entry.theme = theme;
+      entry.sheet.replaceSync(`html {${seeThroughDeclarations(vscodeVariables(root.style))}}\nhtml, body { background-color: transparent !important; }`);
+    }
+    const adopted = content.adoptedStyleSheets.includes(entry.sheet);
+    if (enabled && !adopted) content.adoptedStyleSheets = [...content.adoptedStyleSheets, entry.sheet];
+    if (!enabled && adopted) content.adoptedStyleSheets = content.adoptedStyleSheets.filter((existing) => existing !== entry.sheet);
+  }
+
+  function coverFrame(frame) {
+    const content = readDocument(frame);
+    if (!content?.documentElement) return;
+    coverWebview(content, true);
+    webviewThemeObserver.observe(content.documentElement, { attributes: true, attributeFilter: ['style'] });
+  }
+  // A frame's load event doesn't bubble, but a capturing listener on its document hears it:
+  // the page hears each host frame load, and each host document hears its content frames load.
+  function watchWebviews(signal) {
+    const watched = new WeakSet();
+    const watchHost = (host) => {
+      const hostDocument = readDocument(host);
+      if (!hostDocument || watched.has(hostDocument)) return;
+      watched.add(hostDocument);
+      hostDocument.addEventListener('load', ({ target }) => { if (target.tagName === 'IFRAME') coverFrame(target); }, { capture: true, signal });
+      for (const frame of hostDocument.querySelectorAll('iframe')) coverFrame(frame);
+    };
+    document.addEventListener('load', ({ target }) => { if (target.matches?.('iframe.webview')) watchHost(target); }, { capture: true, signal });
+    for (const host of document.querySelectorAll('iframe.webview')) watchHost(host);
+  }
+
+  // Watches the theme's <style> for theme changes. Cached pictures can turn see-through on before
+  // VS Code writes that <style>, so until it appears the instance waits for it in <head>.
+  function observeTheme(signal) {
+    const observe = (style) => themeObserver.observe(style, { childList: true, characterData: true, subtree: true });
+    const style = themeStyle();
+    if (style) return observe(style);
+    const waiting = new MutationObserver(() => {
+      const found = themeStyle();
+      if (!found) return;
+      waiting.disconnect();
+      applyTheme();
+      observe(found);
+    });
+    waiting.observe(document.head, { childList: true, subtree: true, characterData: true });
+    signal.addEventListener('abort', () => waiting.disconnect(), { once: true });
+  }
+
+  // Turns see-through on for the covered areas, or off when nothing is covered.
+  function set(enabled, covered) {
+    const on = enabled && covered.size > 0;
+    const coveredChanged = [...covered].sort().join() !== [...coveredAreas].sort().join();
+    coveredAreas = new Set(covered);
+    if (on && watching && coveredChanged) applyTheme();
+    if (on === Boolean(watching)) return;
+    if (on) {
+      if (!seeThroughStyle) createElements();
+      watching = new AbortController();
+      applyTheme();
+      observeTheme(watching.signal);
+      watchWebviews(watching.signal);
+    } else {
+      watching.abort();
+      watching = null;
+      themeObserver.disconnect();
+      webviewThemeObserver.disconnect();
+      seeThroughStyle.textContent = '';
+      for (const content of webviewDocuments()) coverWebview(content, false);
+    }
+  }
+  return { set };
 }

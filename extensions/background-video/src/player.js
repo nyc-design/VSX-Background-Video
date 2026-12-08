@@ -1,8 +1,6 @@
-// Runs in the workbench page. Demuxes the video with mediabunny over HTTP range
-// requests. Where the browser's Media Source Extensions take the video codec (Safari:
-// H.264 and HEVC), the video is remuxed into a muted <video> (see native-video.js);
-// otherwise it is decoded with WebCodecs and drawn to a canvas (see playback.js). Audio
-// always goes through Web Audio, so every audio codec works the same way on both paths.
+// Runs in the workbench page. The video is read, decoded and drawn in a Worker
+// (engine-worker.js), so the editor's work on this thread can't hold up a frame; this page
+// plays the decoded sound through Web Audio and keeps the clock (playback.js).
 //
 // Each browser window plays on its own: what it plays lives in this page (and its
 // sessionStorage, so a reload resumes), and commands and display settings arrive only
@@ -11,31 +9,12 @@
 // With no video open, or a paused one, nothing here runs: no timer, no animation frame, no
 // observer, and the AudioContext (if any) is suspended. Only message and storage listeners wait.
 import { matchesShortcut, parseShortcut } from '../../../shared/page/shortcuts.js';
-import { Z_INDEX, joinStage } from '../../../shared/page/stage.js';
+import { Z_INDEX } from '../../../shared/page/z-index.js';
+import { createSeeThrough } from '../../../shared/page/see-through.js';
 import { areaRect, createAreaWatcher } from '../../../shared/page/areas.js';
 import { isOwnPane } from '../../../shared/frames.js';
 import { DISPLAY_KEYS, PAGE_SOURCE, PANE_SOURCE, SKIP_BACK_SECONDS, SKIP_FORWARD_SECONDS, formatTime, withoutCredentials } from './common.js';
 
-// The player engine and mediabunny (about 775 KB together) load with the first video, not with every editor window.
-let engine = null;
-const loadEngine = async () => (engine ??= await Promise.all([import('mediabunny'), import('./playback.js'), import('./native-video.js')]));
-
-// Safari's WebCodecs has no decoder for these, so WebAssembly decoders (mediabunny's
-// libavcodec extensions, and wasm-audio-decoders for FLAC and multichannel Opus)
-// load on demand, only when a file's audio needs one.
-const extensionDecoders = {
-  ac3: () => import('@mediabunny/ac3').then((module) => module.registerAc3Decoder()),
-  eac3: () => import('@mediabunny/ac3').then((module) => module.registerAc3Decoder()),
-  dts: () => import('@mediabunny/dts').then((module) => module.registerDtsDecoder()),
-  truehd: () => import('@mediabunny/truehd').then((module) => module.registerTrueHdDecoder()),
-  flac: () => import('./wasm-audio-decoders.js').then((module) => module.registerFlacDecoder()),
-  opus: () => import('./wasm-audio-decoders.js').then((module) => module.registerOpusDecoder()),
-};
-// Each decoder registers once per page: registering FLAC or Opus again would add a second decoder.
-const registeredDecoders = new Set();
-
-// UrlSource's cache must hold playback.js's read-ahead (96 MB at most) plus what's being decoded.
-const CACHE_BYTES = 128 * 2 ** 20;
 const SAVE_POSITION_MS = 5000;
 const STATUS_MS = 500;
 const SUBTITLE_MS = 100;
@@ -45,30 +24,20 @@ const EXTENSION_ID = __EXTENSION_ID__;
 
 const positionKey = (url) => `background-video:position:${withoutCredentials(url)}`;
 
-// Exactly one surface shows the picture: the canvas, or a native player's own <video>.
-// Each native player gets a fresh <video>, because Safari can leave a reused one black after its
-// MediaSource is replaced (an H.264 film, then an HEVC one), while the sound plays on.
-// Behind the UI, a black backing under the video hides any background image (Background Images) in its area.
-const canvas = document.createElement('canvas');
-canvas.style.cssText = 'position:fixed;pointer-events:none;display:none;object-fit:cover;';
+// The picture's canvas comes from playback.js (player.surface), one per video: a canvas can be handed
+// to a Worker (transferControlToOffscreen) only once.
+// Behind the UI, a black backing under the picture hides any background image (Background Images) there;
+// with fit "contain" the bars beside the picture still show it (see layout).
+let surface = null;
 const videoBacking = document.createElement('div');
 videoBacking.style.cssText = `position:fixed;pointer-events:none;display:none;z-index:${Z_INDEX.video};background:#000;`;
-let videoElement = null;
-const surfaces = () => (videoElement ? [canvas, videoElement] : [canvas]);
-const activeSurface = () => videoElement ?? canvas;
-function createVideoElement() {
-  const element = document.createElement('video');
-  element.style.cssText = canvas.style.cssText;
-  markLayer(element);
-  canvas.after(element);
-  return element;
-}
-// Frees what the last video held on screen: its <video>, and the canvas's pixels.
+const surfaces = () => (surface ? [surface] : []);
+const activeSurface = () => surface ?? videoBacking;
+// Frees what the last video held on screen.
 function clearSurfaces() {
-  videoElement?.remove();
-  videoElement = null;
-  canvas.width = canvas.height = 0;
-  canvas.style.display = 'none';
+  surface?.remove();
+  surface = null;
+  laidOut = '';
 }
 const label = document.createElement('div');
 label.style.cssText = 'position:fixed;pointer-events:none;z-index:99999;display:none;padding:4px 8px;border-radius:4px;'
@@ -91,9 +60,9 @@ function markLayer(element) {
   element.setAttribute(LAYER_ATTRIBUTE, '');
   return element;
 }
-for (const element of [videoBacking, canvas, label, subtitleBox, statsBox]) markLayer(element);
-document.body.append(videoBacking, canvas, label, subtitleBox, statsBox);
-const stage = joinStage('video');
+for (const element of [videoBacking, label, subtitleBox, statsBox]) markLayer(element);
+document.body.append(videoBacking, label, subtitleBox, statsBox);
+const seeThrough = createSeeThrough('video');
 
 // How the page shows the video: the shared backgroundVideo.* settings, which the pane passes on.
 // The last ones seen are kept in localStorage, so a reload looks right before the pane has loaded.
@@ -196,7 +165,7 @@ function applyView() {
   }
   videoBacking.style.display = behind ? 'block' : 'none';
   // A hidden video covers nothing, so the theme and any background image show in its area.
-  stage.update({ behind, covered: shown ? new Set([view.area]) : new Set() });
+  seeThrough.set(behind, new Set([view.area]));
   watchVideoArea(player ? new Set([view.area]) : new Set());
   // "video" paints subtitles in the video's layer at its opacity; "top" keeps them solid above the code.
   const withVideo = view.subtitleLayer === 'video';
@@ -221,11 +190,22 @@ const videoRect = () => areaRect(view.area) ?? areaRect('fullscreen');
 let laidOut = '';
 function layout() {
   const rect = videoRect();
-  const key = `${rect.left},${rect.top},${rect.width},${rect.height},${view.fit}`;
+  const size = player?.videoSize;
+  const key = `${rect.left},${rect.top},${rect.width},${rect.height},${view.fit},${size?.width}x${size?.height}`;
   if (key === laidOut) return;
   laidOut = key;
   player?.resize({ rect, fit: view.fit });
-  for (const surface of [videoBacking, ...surfaces()]) Object.assign(surface.style, { left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px` });
+  const place = (element, { left, top, width, height }) => Object.assign(element.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
+  for (const surface of surfaces()) place(surface, rect);
+  // The backing covers only the picture, so with fit "contain" the bars beside it show the theme or
+  // a background image, as they do over the UI.
+  const scale = size && view.fit === 'contain' ? Math.min(rect.width / size.width, rect.height / size.height) : 0;
+  place(videoBacking, scale ? {
+    left: rect.left + (rect.width - size.width * scale) / 2,
+    top: rect.top + (rect.height - size.height * scale) / 2,
+    width: size.width * scale,
+    height: size.height * scale,
+  } : rect);
   Object.assign(label.style, { right: `${window.innerWidth - rect.left - rect.width + 12}px`, bottom: `${window.innerHeight - rect.top - rect.height + 12}px` });
   Object.assign(subtitleBox.style, {
     left: `${rect.left + rect.width * 0.1}px`,
@@ -306,13 +286,6 @@ function playbackChanged() {
   sendStatus();
 }
 
-async function ensureDecoder(track) {
-  const loader = extensionDecoders[track.codec];
-  if (!loader || registeredDecoders.has(track.codec)) return;
-  await loader();
-  registeredDecoders.add(track.codec);
-}
-
 // Each call supersedes the one before: switching videos quickly must not leave an older
 // player running, drawing into the same picture.
 let openGeneration = 0;
@@ -352,49 +325,12 @@ async function open(url, authorization) {
   }
   try {
     loadSubtitles(url, authorization, current);
-    const [media, { createPlayer }, { nativeMimeType }] = await loadEngine();
+    const { createPlayer } = await import('./playback.js');
     signal.throwIfAborted();
-    const { ALL_FORMATS, Input, UrlSource } = media;
-    const requestInit = authorization ? { headers: { Authorization: authorization } } : {};
-    const input = new Input({ formats: ALL_FORMATS, source: new UrlSource(url, { requestInit, maxCacheSize: CACHE_BYTES, parallelism: 2 }) });
-    signal.addEventListener('abort', () => input.dispose(), { once: true });
-    const videoTrack = await input.getPrimaryVideoTrack();
-    signal.throwIfAborted();
-    if (!videoTrack) throw new Error('the file has no video track');
-    // WebCodecs and the canvas are used whenever the browser can decode the video, and a <video>
-    // only as the fallback. In Safari's native window fullscreen, a playing <video> makes macOS
-    // pace the whole window to the film (24 fps), so scrolling the editor stutters.
-    let nativeType = await nativeMimeType(videoTrack);
-    signal.throwIfAborted();
-    if (typeof VideoDecoder === 'function' || !nativeType) {
-      const canDecode = await videoTrack.canDecode();
-      signal.throwIfAborted();
-      if (canDecode) nativeType = null;
-      else if (!nativeType) {
-        const codec = videoTrack.codec ?? videoTrack.internalCodecId;
-        throw new Error(/mpeg2|mpeg-2/i.test(String(codec))
-          ? 'this is MPEG-2 video (DVD-era), which no browser can decode. Remux or re-encode it to H.264 or HEVC'
-          : `this browser can't decode ${codec} video`);
-      }
-    }
-    const audioTracks = [];
-    for (const track of await input.getAudioTracks()) {
-      signal.throwIfAborted();
-      await ensureDecoder(track);
-      signal.throwIfAborted();
-      if (await track.canDecode()) audioTracks.push(track);
-    }
-    signal.throwIfAborted();
-    if (nativeType) videoElement = createVideoElement();
     const created = await createPlayer({
-      media,
-      input,
-      videoTrack,
-      audioTracks,
-      nativeType,
+      url,
+      authorization,
       audio: audioOutput(),
-      canvas,
-      videoElement,
       area: { rect: videoRect(), fit: view.fit },
       signal,
       onError: fail,
@@ -403,7 +339,9 @@ async function open(url, authorization) {
     });
     if (!current()) return created.dispose();
     player = created;
-    activeSurface().style.display = 'block';
+    surface = markLayer(created.surface);
+    if (!surface.isConnected) videoBacking.after(surface);
+    surface.style.display = 'block';
     laidOut = '';
     playerChanged();
     const saved = Number(localStorage.getItem(positionKey(url)));

@@ -14,12 +14,27 @@ test('the current theme gets a transparent terminal background, and the user\'s 
   // A light theme keys against white, so xterm's contrast check still sees a light background.
   state.config['workbench.colorTheme'] = 'Light+';
   state.themeKind = 1;
-  watchTerminalClear((action) => action(), () => true);
+  let wanted = true;
+  watchTerminalClear((action) => action(), () => wanted);
   await new Promise(setImmediate);
   assert.equal(customizations()['[Light+]']['terminal.background'], '#ffffff00');
 
+  // Remove from Editor marks the extension removed first, so its watcher doesn't add the color back.
+  wanted = false;
   await releaseTerminalClear();
   assert.deepEqual(customizations(), { 'editor.lineHighlightBackground': '#1073cf2d' });
+});
+
+test('when the other extension is removed from the editor, the one still in use keeps the terminal clear', async () => {
+  let videoWanted = true;
+  watchTerminalClear((action) => action(), () => videoWanted);
+  watchTerminalClear((action) => action(), () => true);
+  await new Promise(setImmediate);
+  // Background Video's Remove from Editor.
+  videoWanted = false;
+  await releaseTerminalClear();
+  await new Promise(setImmediate);
+  assert.equal(customizations()['[Lunar Dark]']['terminal.background'], '#00000000');
 });
 
 test('a terminal background the user chose is left alone', async () => {

@@ -2,7 +2,7 @@
   "name": "background-video",
   "displayName": "Background Video",
   "description": "Plays a video (including MKV) behind the editor in code-server and VS Code Web, with each window playing its own.",
-  "version": "0.7.0",
+  "version": "0.10.0",
   "icon": "media/logo.png",
   "publisher": "nyc-design",
   "license": "MIT",
@@ -160,7 +160,7 @@
       },
       {
         "command": "backgroundVideo.toggleShow",
-        "title": "Show or Hide Pictures",
+        "title": "Show or Hide Video",
         "category": "Background Video"
       }
     ],
@@ -213,12 +213,12 @@
         "backgroundVideo.show": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Show the video's picture. Off hides it and keeps the sound playing. `Ctrl+Alt+H` switches it, and Background Images' Show images with it."
+          "markdownDescription": "Show the video's picture. Off hides it and keeps the sound playing. `Ctrl+Alt+H` switches it."
         },
         "backgroundVideo.seeThrough": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "While a video plays, draw it behind the UI and make the theme's background colors transparent (CSS in the page, plus a transparent terminal background for the current theme). Syntax colors stay the theme's. `Ctrl+Alt+S` switches it, and Background Images' with it."
+          "markdownDescription": "While a video plays, draw it behind the UI and make the theme's background colors transparent (CSS in the page, plus a transparent terminal background for the current theme). Syntax colors stay the theme's. `Ctrl+Alt+S` switches it."
         },
         "backgroundVideo.fit": {
           "type": "string",

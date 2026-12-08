@@ -8,7 +8,7 @@
 // (see layers.js). A video this browser can't play is reported to the pane that last sent layers.
 import { PAGE_SOURCE, PANE_SOURCE } from './common.js';
 import { LAYERS_URL, createImageLayers } from './layers.js';
-import { joinStage } from '../../../shared/page/stage.js';
+import { createSeeThrough } from '../../../shared/page/see-through.js';
 import { isOwnPane } from '../../../shared/frames.js';
 
 // The workbench gives each webview host iframe a URL with ?extensionId=<this id> (set by build.mjs).
@@ -17,7 +17,7 @@ const STORAGE_KEY = 'background-images:layers';
 // layers.json is read again at most this often, however often focus comes back.
 const REFETCH_MS = 2000;
 
-const stage = joinStage('images');
+const seeThrough = createSeeThrough('images');
 // The pane that last sent layers, the video files this browser couldn't play, and the file each area
 // shows, e.g. { editor: '3f9c0a1be2d47781.jpg' }. The page may find these before any pane has sent
 // layers (from the cached ones), so each pane that sends hears them all.
@@ -45,12 +45,12 @@ function apply(config, save) {
   if (save) localStorage.setItem(STORAGE_KEY, text);
   const covered = images.update(config);
   // With See-through UI off the pictures are drawn over the UI, so the theme stays as it is.
-  stage.update({ behind: config.seeThrough !== false && covered.size > 0, covered });
+  seeThrough.set(config.seeThrough !== false, covered);
 }
 
 let fetchedAt = 0;
-function fetchLayers() {
-  if (Date.now() - fetchedAt < REFETCH_MS) return;
+function fetchLayers({ force = false } = {}) {
+  if (!force && Date.now() - fetchedAt < REFETCH_MS) return;
   fetchedAt = Date.now();
   fetch(LAYERS_URL, { cache: 'no-cache' })
     .then((response) => (response.ok ? response.json() : null))
@@ -74,7 +74,7 @@ window.addEventListener('storage', (event) => {
     // Ignore a malformed value.
   }
 });
-window.addEventListener('focus', fetchLayers);
+window.addEventListener('focus', () => fetchLayers());
 document.addEventListener('visibilitychange', () => { if (!document.hidden) fetchLayers(); });
 // The layers hold file names and display values only, so any of this extension's panes may send them.
 window.addEventListener('message', (event) => {

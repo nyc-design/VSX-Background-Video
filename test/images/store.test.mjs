@@ -61,11 +61,3 @@ test('deleting a saved image removes an upload and returns a saved URL to its UR
   assert.deepEqual(store.savedFiles(), []);
   assert.deepEqual(store.read().areas.editor.images, [{ url: 'https://a/a.png' }]);
 });
-
-test('the 0.7.0 preview setting is imported once, and only into a new store', async () => {
-  const store = new Store(directory);
-  assert.equal(await store.importFrom({ sidebar: { urls: ['https://a/x.jpg'], rotate: true, interval: 60 }, nowhere: { urls: ['https://a/y.jpg'] } }), true);
-  assert.deepEqual(store.read().areas.sidebar, { images: [{ url: 'https://a/x.jpg' }], current: 0, opacity: 0.4, fit: 'cover', rotate: true, interval: 60 });
-  assert.equal(await store.importFrom({ editor: { urls: ['https://a/z.jpg'] } }), false);
-  assert.deepEqual(store.read().areas.editor.images, []);
-});

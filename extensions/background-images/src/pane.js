@@ -12,6 +12,7 @@ import '@vscode-elements/elements/dist/vscode-toolbar-button/index.js';
 import { AREAS, FITS, MAX_FILE_BYTES, PAGE_SOURCE, PANE_SOURCE, ROTATION_STOPS, formatInterval, imageLabel, rotationStopIndex } from './common.js';
 import { isChildFrame } from '../../../shared/frames.js';
 import { fillSelect, paintSlider, setIfChanged } from '../../../shared/pane/controls.js';
+import { addPageScript } from '../../../shared/pane/page-script.js';
 
 const vscode = acquireVsCodeApi();
 const element = (id) => document.getElementById(id);
@@ -196,6 +197,9 @@ window.addEventListener('message', (event) => {
     // The layers hold file names and display values only, so they can go to the page without knowing its origin.
     window.top.postMessage({ source: PANE_SOURCE, layers: message.layers }, '*');
   }
+  // The extension's page script, which this adds to the page if workbench.html didn't load it.
+  // The script reads layers.json itself when it starts, so the layers needn't wait for it.
+  if (message?.type === 'pageScript') toExtension({ type: 'pageScript', added: addPageScript(message.path) });
   if (message?.type === 'uploaded') showStatus(message.error ? `Couldn't upload ${message.name}: ${message.error}` : '', Boolean(message.error));
 });
 

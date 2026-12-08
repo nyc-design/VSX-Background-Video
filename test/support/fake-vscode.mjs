@@ -21,8 +21,6 @@ export function resetState(overrides = {}) {
     infos: [],
     errors: [],
     executed: [],
-    // What another extension's command returns, e.g. { 'backgroundImages.isEnabled': true }.
-    commandResults: {},
     registered: {},
     webviewProviders: {},
     listings: [],
@@ -120,7 +118,6 @@ const vscode = {
   commands: {
     async executeCommand(...args) {
       state.executed.push(args);
-      return state.commandResults[args[0]];
     },
     registerCommand(id, handler) {
       state.registered[id] = handler;

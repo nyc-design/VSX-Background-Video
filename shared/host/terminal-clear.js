@@ -32,12 +32,17 @@ async function keepTerminalClear() {
   await workbench.update('colorCustomizations', { ...customizations, [scope]: { ...customizations[scope], 'terminal.background': wanted } }, vscode.ConfigurationTarget.Global);
 }
 
-// Keeps the terminal clear now and after every theme change, while wanted() is true (the extension
-// hasn't been removed from the editor). Returns a disposable.
+// Keeps the terminal clear now, after every theme change and after every change to the colors, while
+// wanted() is true (the extension hasn't been removed from the editor). Both extensions share the one
+// color, so when Remove from Editor in one of them takes it away, the other one adds it back. Returns a disposable.
 function watchTerminalClear(reportErrors, wanted) {
   const keep = () => (wanted() ? reportErrors(keepTerminalClear) : undefined);
   keep();
-  return vscode.window.onDidChangeActiveColorTheme(keep);
+  const watchers = [
+    vscode.window.onDidChangeActiveColorTheme(keep),
+    vscode.workspace.onDidChangeConfiguration((event) => { if (event.affectsConfiguration('workbench.colorCustomizations')) keep(); }),
+  ];
+  return { dispose: () => watchers.forEach((watcher) => watcher.dispose()) };
 }
 
 // Removes every transparent terminal.background this added, for Remove from Editor.

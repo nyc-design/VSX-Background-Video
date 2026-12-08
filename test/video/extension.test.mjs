@@ -28,6 +28,7 @@ function fakeContext(globalState = new Map()) {
   return {
     extensionPath,
     extensionUri: extensionPath,
+    globalStorageUri: { fsPath: path.join(root, 'globalStorage') },
     subscriptions: [],
     secrets,
     globalState: {
@@ -51,13 +52,13 @@ afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
 test('a rebuild with the same version replaces the player and its script URL', () => {
   build({ 'player.js': 'one', 'chunk-A.js': 'a' });
-  assert.equal(extension.installPlayer(fakeContext()), true);
+  assert.equal(extension.installPlayer(fakeContext()).changed, true);
   const first = scriptVersion();
   assert.match(first, /^[0-9a-f]{16}$/);
-  assert.equal(extension.installPlayer(fakeContext()), false);
+  assert.deepEqual(extension.installPlayer(fakeContext()), { changed: false, path: `background-video/player.js?v=${first}` });
 
   build({ 'player.js': 'two', 'chunk-A.js': 'a' });
-  assert.equal(extension.installPlayer(fakeContext()), true);
+  assert.equal(extension.installPlayer(fakeContext()).changed, true);
   assert.notEqual(scriptVersion(), first);
   assert.equal(fs.readFileSync(path.join(playerDir(), 'player.js'), 'utf8'), 'two');
   assert.equal(html().match(/background-video-start/g).length, 1);
@@ -202,9 +203,31 @@ test('Remove Player from Editor stays removed after a reload until a video is op
   assert.deepEqual(state.errors, []);
   assert.match(html(), /background-video-start/);
   assert.equal(remembered.get('playerRemoved'), false);
+  // The pane is told again, so it adds the restored player to the open page.
+  assert.equal(view.posted.filter((message) => message.type === 'pageScript').length, 1);
 });
 
-test('Toggle See-through UI switches the setting and sets Background Images to match', async () => {
+test('the pane gets the player\'s path to add to the open page, and a reload is offered only if it can\'t', async () => {
+  build({ 'player.js': 'one' });
+  fs.mkdirSync(path.join(extensionPath, 'media'), { recursive: true });
+  fs.copyFileSync(path.join(repoRoot, 'media', 'pane.html'), path.join(extensionPath, 'media', 'pane.html'));
+  extension.activate(fakeContext());
+  assert.deepEqual(state.infos, []);
+  const view = fakeView();
+  state.webviewProviders['backgroundVideo.pane'].resolveWebviewView(view);
+  await view.receive({ type: 'ready' });
+  assert.deepEqual(view.posted.find((message) => message.type === 'pageScript'), { type: 'pageScript', path: `background-video/player.js?v=${scriptVersion()}` });
+
+  await view.receive({ type: 'pageScript', added: true });
+  assert.deepEqual(state.infos, []);
+  // VS Code Web's webviews are cross-origin, so its pane can't reach the page.
+  await view.receive({ type: 'pageScript', added: false });
+  await view.receive({ type: 'pageScript', added: false });
+  assert.equal(state.infos.length, 1);
+  assert.match(state.infos[0][0], /Reload to start it/);
+});
+
+test('Toggle See-through UI and Show or Hide Video switch only the video\'s settings', async () => {
   build({ 'player.js': 'one' });
   fs.mkdirSync(path.join(extensionPath, 'media'), { recursive: true });
   fs.copyFileSync(path.join(repoRoot, 'media', 'pane.html'), path.join(extensionPath, 'media', 'pane.html'));
@@ -212,42 +235,15 @@ test('Toggle See-through UI switches the setting and sets Background Images to m
   const view = fakeView();
   state.webviewProviders['backgroundVideo.pane'].resolveWebviewView(view);
   await view.receive({ type: 'ready' });
-  assert.ok(state.executed.some((args) => args[0] === 'setContext' && args[1] === 'backgroundVideo.active' && args[2] === true));
 
   await state.registered['backgroundVideo.toggleSeeThrough']();
   assert.equal(state.config['backgroundVideo.seeThrough'], false);
-  assert.deepEqual(state.executed.at(-1), ['backgroundImages.setSeeThrough', false]);
   await state.registered['backgroundVideo.toggleSeeThrough']();
   assert.equal(state.config['backgroundVideo.seeThrough'], true);
-  assert.deepEqual(state.executed.at(-1), ['backgroundImages.setSeeThrough', true]);
-});
-
-test('Show or Hide Pictures hides the video and the images while either shows, and otherwise shows both', async () => {
-  build({ 'player.js': 'one' });
-  fs.mkdirSync(path.join(extensionPath, 'media'), { recursive: true });
-  fs.copyFileSync(path.join(repoRoot, 'media', 'pane.html'), path.join(extensionPath, 'media', 'pane.html'));
-  extension.activate(fakeContext());
-  const view = fakeView();
-  state.webviewProviders['backgroundVideo.pane'].resolveWebviewView(view);
-  await view.receive({ type: 'ready' });
-  const toggle = state.registered['backgroundVideo.toggleShow'];
-
-  // Images showing, no video open: hide both.
-  state.commandResults['backgroundImages.isEnabled'] = true;
-  await toggle();
+  await state.registered['backgroundVideo.toggleShow']();
   assert.equal(state.config['backgroundVideo.show'], false);
-  assert.deepEqual(state.executed.at(-1), ['backgroundImages.setEnabled', false]);
-  // Nothing showing: show both.
-  state.commandResults['backgroundImages.isEnabled'] = false;
-  await toggle();
+  await state.registered['backgroundVideo.toggleShow']();
   assert.equal(state.config['backgroundVideo.show'], true);
-  assert.deepEqual(state.executed.at(-1), ['backgroundImages.setEnabled', true]);
-  // Images turned off in their own pane, but a video plays: hide.
-  await view.receive({ type: 'status', url: 'https://example.com/film.mkv', paused: false });
-  await toggle();
-  assert.equal(state.config['backgroundVideo.show'], false);
-  // With the video hidden and images off, the next press shows both.
-  await toggle();
-  assert.equal(state.config['backgroundVideo.show'], true);
-  assert.deepEqual(state.executed.at(-1), ['backgroundImages.setEnabled', true]);
+  // Background Video never calls Background Images.
+  assert.ok(!state.executed.some((args) => String(args[0]).startsWith('backgroundImages.')));
 });

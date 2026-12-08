@@ -1,6 +1,6 @@
 // Player view (webview). The controls talk to the player in the workbench page with
-// postMessage: the webview is a cross-origin frame inside that page, and the page
-// answers with its time, duration and tracks. Display changes also go to the
+// postMessage, and the page answers with its time, duration and tracks. The pane also
+// adds the player to the page when it isn't there yet (shared/pane/page-script.js). Display changes also go to the
 // extension, which saves them as settings and relays this window's commands here.
 import '@vscode-elements/elements/dist/vscode-checkbox/index.js';
 import '@vscode-elements/elements/dist/vscode-icon/index.js';
@@ -12,6 +12,7 @@ import '@vscode-elements/elements/dist/vscode-toolbar-button/index.js';
 import '@vscode-elements/elements/dist/vscode-toolbar-container/index.js';
 import { DISPLAY_KEYS, PAGE_SOURCE, PANE_SOURCE, PLAYER_NOT_RUNNING, SKIP_BACK_SECONDS, SKIP_FORWARD_SECONDS, formatTime, isChildFrame } from './common.js';
 import { fillSelect, paintSlider, setIfChanged } from '../../../shared/pane/controls.js';
+import { addPageScript } from '../../../shared/pane/page-script.js';
 
 const vscode = acquireVsCodeApi();
 const element = (id) => document.getElementById(id);
@@ -258,6 +259,15 @@ window.addEventListener('message', (event) => {
     if (message?.type === 'settings') renderSettings(message.settings);
     // This window's commands from the extension (Library clicks, palette commands), passed on to the page.
     else if (message?.type === 'relay') toPage(message.action, message.value, message.id);
+    else if (message?.type === 'pageScript') {
+      const added = addPageScript(message.path);
+      toExtension({ type: 'pageScript', added });
+      // A player added just now may miss the hellos sent so far, so the greeting starts again.
+      if (added && pageOrigin === null) {
+        clearTimeout(helloTimer);
+        greetPage();
+      }
+    }
   }
 });
 
