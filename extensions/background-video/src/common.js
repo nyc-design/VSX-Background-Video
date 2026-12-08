@@ -7,7 +7,7 @@ export const PANE_SOURCE = 'background-video-pane';
 export const PLAYER_NOT_RUNNING = 'the player isn\'t running in this window. Reload the window after installing or updating the extension.';
 
 // The display settings the page applies, each saved as backgroundVideo.<key>.
-export const DISPLAY_KEYS = ['show', 'opacity', 'volume', 'fit', 'area', 'seeThrough', 'subtitleLayer'];
+export const DISPLAY_KEYS = ['show', 'opacity', 'volume', 'fit', 'area', 'seeThrough', 'subtitleLayer', 'engine'];
 export const SKIP_FORWARD_SECONDS = 30;
 export const SKIP_BACK_SECONDS = 10;
 

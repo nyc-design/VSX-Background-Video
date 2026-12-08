@@ -1,7 +1,7 @@
 // Builds both extensions into extensions/<name>/dist. Each folder is then packaged on its own:
 //   cd extensions/background-video && npx @vscode/vsce package --no-dependencies
 import * as esbuild from 'esbuild';
-import { cpSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 
 // Both browser bundles: the side panes (webviews) and the workbench page scripts, which Safari runs.
 const browser = { bundle: true, platform: 'browser', target: 'safari17', minify: true };
@@ -44,7 +44,27 @@ async function buildExtension(folder, page) {
     external: ['worker_threads'],
     define: { __EXTENSION_ID__: JSON.stringify(`${publisher}.${name}`) },
   });
+  // Prebuilt third-party files a page engine loads by URL (e.g. a worker script and its .wasm).
+  if (existsSync(at('vendor'))) cpSync(at('vendor'), at(`${page.outdir}/vendor`), { recursive: true });
+}
+
+// libmedia's prebuilt ESM loads its chunks and workers relative to its own URL, so it is copied
+// unbundled. Its MSE codec string uses "flac" and "opus", which Safari's MediaSource rejects (it
+// accepts only "fLaC" and "Opus"; Linux WebKit and Chrome accept the lowercase ones), so those files
+// fell back to decoding in wasm. The one template that builds the MSE string is patched to use the
+// spelling this browser's MediaSource accepts; WebCodecs' strings, which must stay lowercase, are not.
+function vendorLibmedia(target) {
+  cpSync('node_modules/@libmedia/avplayer/dist/esm', target, { recursive: true });
+  cpSync('node_modules/@libmedia/avplayer/COPYING.LGPLv3', `${target}/COPYING.LGPLv3`);
+  const file = `${target}/avplayer.js`;
+  const source = readFileSync(file, 'utf8');
+  const pattern = /`audio\/mp4; codecs="\$\{(\(0,\w+\.\w+\)\(\w+\))\}"`/g;
+  if ((source.match(pattern) ?? []).length !== 1) throw new Error('libmedia: the MSE audio codec template moved; update vendorLibmedia in build.mjs');
+  const pickSpelling = '(codec=>{const other={flac:"fLaC",opus:"Opus"}[codec],source=globalThis.MediaSource??globalThis.ManagedMediaSource;'
+    + 'return other&&source&&!source.isTypeSupported(`audio/mp4; codecs="${codec}"`)&&source.isTypeSupported(`audio/mp4; codecs="${other}"`)?other:codec})';
+  writeFileSync(file, source.replace(pattern, (match, codec) => `\`audio/mp4; codecs="\${${pickSpelling}(${codec})}"\``));
 }
 
 await buildExtension('background-video', { entry: 'src/player.js', workers: ['src/engine-worker.js'], outdir: 'dist/player' });
+vendorLibmedia('extensions/background-video/dist/player/vendor/libmedia');
 await buildExtension('background-images', { entry: 'src/page.js', outdir: 'dist/page' });

@@ -13,6 +13,7 @@ import { Z_INDEX, joinStage } from '../../../shared/page/stage.js';
 import { areaRect, createAreaWatcher } from '../../../shared/page/areas.js';
 import { isOwnPane } from '../../../shared/frames.js';
 import { DISPLAY_KEYS, PAGE_SOURCE, PANE_SOURCE, SKIP_BACK_SECONDS, SKIP_FORWARD_SECONDS, formatTime, withoutCredentials } from './common.js';
+import { DEFAULT_ENGINE, ENGINES } from './engines.js';
 
 const SAVE_POSITION_MS = 5000;
 const STATUS_MS = 500;
@@ -23,24 +24,17 @@ const EXTENSION_ID = __EXTENSION_ID__;
 
 const positionKey = (url) => `background-video:position:${withoutCredentials(url)}`;
 
-// The picture's canvas. Each video gets a fresh one, because a canvas can be handed to a Worker
-// (transferControlToOffscreen) only once.
+// The picture's element comes from the engine (see engines.js): a canvas, a <video>, or a container.
 // Behind the UI, a black backing under the video hides any background image (Background Images) in its area.
-const newCanvas = () => {
-  const element = document.createElement('canvas');
-  element.style.cssText = 'position:fixed;pointer-events:none;display:none;object-fit:cover;';
-  return element;
-};
-let canvas = newCanvas();
+let surface = null;
 const videoBacking = document.createElement('div');
 videoBacking.style.cssText = `position:fixed;pointer-events:none;display:none;z-index:${Z_INDEX.video};background:#000;`;
-const surfaces = () => [canvas];
-const activeSurface = () => canvas;
+const surfaces = () => (surface ? [surface] : []);
+const activeSurface = () => surface ?? videoBacking;
 // Frees what the last video held on screen.
 function clearSurfaces() {
-  const fresh = markLayer(newCanvas());
-  canvas.replaceWith(fresh);
-  canvas = fresh;
+  surface?.remove();
+  surface = null;
   laidOut = '';
 }
 const label = document.createElement('div');
@@ -64,14 +58,14 @@ function markLayer(element) {
   element.setAttribute(LAYER_ATTRIBUTE, '');
   return element;
 }
-for (const element of [videoBacking, canvas, label, subtitleBox, statsBox]) markLayer(element);
-document.body.append(videoBacking, canvas, label, subtitleBox, statsBox);
+for (const element of [videoBacking, label, subtitleBox, statsBox]) markLayer(element);
+document.body.append(videoBacking, label, subtitleBox, statsBox);
 const stage = joinStage('video');
 
 // How the page shows the video: the shared backgroundVideo.* settings, which the pane passes on.
 // The last ones seen are kept in localStorage, so a reload looks right before the pane has loaded.
 const DISPLAY_STORAGE_KEY = 'background-video:display';
-const view = { show: true, opacity: 0.4, volume: 1, fit: 'cover', area: 'fullscreen', seeThrough: true, subtitleLayer: 'video' };
+const view = { show: true, opacity: 0.4, volume: 1, fit: 'cover', area: 'fullscreen', seeThrough: true, subtitleLayer: 'video', engine: DEFAULT_ENGINE };
 let shortcuts = { togglePlay: 'Ctrl+Alt+P', skipForward: 'Ctrl+Alt+.', skipBack: 'Ctrl+Alt+,' };
 try {
   const cached = JSON.parse(localStorage.getItem(DISPLAY_STORAGE_KEY) ?? '{}');
@@ -127,7 +121,11 @@ function audioOutput() {
     gainNode.gain.value = view.volume;
     gainNode.connect(audioContext.destination);
     const gestures = new AbortController();
-    const startFromGesture = () => { if (wantsPlayback()) audioContext.resume(); };
+    const startFromGesture = () => {
+      if (!wantsPlayback()) return;
+      audioContext.resume();
+      player?.unlock();
+    };
     window.addEventListener('pointerdown', startFromGesture, { capture: true, signal: gestures.signal });
     window.addEventListener('keydown', startFromGesture, { capture: true, signal: gestures.signal });
     audioContext.addEventListener('statechange', () => {
@@ -176,6 +174,7 @@ function applyView() {
   subtitleBox.style.zIndex = withVideo ? activeSurface().style.zIndex : Z_INDEX.top;
   subtitleBox.style.opacity = withVideo ? String(view.opacity) : '1';
   if (gainNode) gainNode.gain.value = view.volume;
+  player?.setVolume(view.volume);
   layout();
 }
 
@@ -318,13 +317,13 @@ async function open(url, authorization) {
   }
   try {
     loadSubtitles(url, authorization, current);
-    const { createPlayer } = await import('./playback.js');
+    const engineName = ENGINES[view.engine] ? view.engine : DEFAULT_ENGINE;
+    const { createPlayer } = await ENGINES[engineName]();
     signal.throwIfAborted();
     const created = await createPlayer({
       url,
       authorization,
       audio: audioOutput(),
-      canvas,
       area: { rect: videoRect(), fit: view.fit },
       signal,
       onError: fail,
@@ -333,7 +332,9 @@ async function open(url, authorization) {
     });
     if (!current()) return created.dispose();
     player = created;
-    canvas.style.display = 'block';
+    surface = markLayer(created.surface);
+    if (!surface.isConnected) videoBacking.after(surface);
+    surface.style.display = 'block';
     laidOut = '';
     playerChanged();
     const saved = Number(localStorage.getItem(positionKey(url)));
@@ -442,6 +443,7 @@ function runShortcut(event) {
 const currentDisplay = () => ({ ...Object.fromEntries(DISPLAY_KEYS.map((key) => [key, view[key]])), shortcuts });
 const sameValue = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 function applyDisplay(display, save = true) {
+  const previousEngine = view.engine;
   let changed = false;
   for (const key of DISPLAY_KEYS) {
     if (display[key] !== undefined && display[key] !== view[key]) {
@@ -457,6 +459,11 @@ function applyDisplay(display, save = true) {
   if (!changed) return;
   if (save) localStorage.setItem(DISPLAY_STORAGE_KEY, JSON.stringify(currentDisplay()));
   applyView();
+  // A new engine reopens the current video at its saved position.
+  if (view.engine !== previousEngine && session.url) {
+    savePosition();
+    open(session.url, session.authorization);
+  }
   sendStatus();
 }
 window.addEventListener('storage', (event) => {

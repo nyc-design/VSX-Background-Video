@@ -96,7 +96,7 @@ function createEngine({ input, videoTrack, audioTracks, duration, canvas, area }
   const context = canvas.getContext('2d', { alpha: false });
   const changes = createWakeup();
   const frameRoom = createWakeup();
-  const state = { disposed: false, playing: false, generation: 0, start: 0, frames: [], producerDone: false, rendering: false, redraw: false };
+  const state = { disposed: false, playing: false, generation: 0, start: 0, frames: [], producerDone: false, rendering: false, redraw: false, showFirstFrame: false };
   let readAhead = { seconds: 0, bytes: 0 };
   const stats = { dropped: 0, starved: 0, longestStarve: 0, maxFrameGap: 0, drawTime: 0, longestDraw: 0, draws: 0 };
   let starvedSince = 0;
@@ -168,6 +168,7 @@ function createEngine({ input, videoTrack, audioTracks, duration, canvas, area }
     state.frames = [];
     state.start = start;
     state.producerDone = false;
+    state.showFirstFrame = true;
     frameRoom.notify();
     changes.notify();
     runProducer(generation, start);
@@ -197,9 +198,11 @@ function createEngine({ input, videoTrack, audioTracks, duration, canvas, area }
       }
       chosen = state.frames.shift();
     }
-    // Paused right after a seek, the first decoded frame is the one to show.
-    if (!chosen && !clock.running && state.frames.length) chosen = state.frames.shift();
+    // Paused right after a seek, the first decoded frame is the one to show. Only that one: later
+    // paused renders taking frames made the picture keep moving after Pause.
+    if (!chosen && !clock.running && state.showFirstFrame && state.frames.length) chosen = state.frames.shift();
     if (chosen) {
+      state.showFirstFrame = false;
       const started = performance.now();
       chosen.draw(context, 0, 0, canvas.width, canvas.height);
       const drawTime = performance.now() - started;

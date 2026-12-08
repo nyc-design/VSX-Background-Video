@@ -74,6 +74,19 @@
     </div>
   </details>
 
+  <details class="section">
+    <summary><span class="codicon codicon-chevron-right"></span>Player</summary>
+    <div class="group">
+      <vscode-label for="engine">Engine</vscode-label>
+      <vscode-single-select id="engine">
+        <vscode-option value="libmedia">libmedia</vscode-option>
+        <vscode-option value="wasm-player">Wasm-Player</vscode-option>
+        <vscode-option value="worker">Built-in worker</vscode-option>
+      </vscode-single-select>
+      <div class="help">Changing the engine reopens the current video.</div>
+    </div>
+  </details>
+
   <script src="{{script}}"></script>
 </body>
 </html>

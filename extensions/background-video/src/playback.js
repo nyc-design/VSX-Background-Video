@@ -12,10 +12,10 @@ const AUDIO_START_SECONDS = 0.5;
 const FOLLOW_MS = 250;
 const WORKER_URL = new URL('./engine-worker.js', import.meta.url);
 
-// Opens url in a new engine Worker drawing to canvas (sized for area, { rect, fit }).
+// Opens url in a new engine Worker drawing to its own canvas, player.surface (sized for area, { rect, fit }).
 // audio is { context, output }: the page's AudioContext and the node sound goes to.
 // onChange is called when playback starts or stops, including at the end of the film.
-export async function createPlayer({ url, authorization, audio, canvas, area, signal, onError, onChange, onNotice }) {
+export async function createPlayer({ url, authorization, audio, area, signal, onError, onChange, onNotice }) {
   const { context } = audio;
   const worker = new Worker(WORKER_URL, { type: 'module', name: 'background-video' });
   const send = (message, transfer) => worker.postMessage(message, transfer);
@@ -185,10 +185,13 @@ export async function createPlayer({ url, authorization, audio, canvas, area, si
   };
 
   const areaOf = ({ rect, fit }) => ({ width: rect.width, height: rect.height, devicePixelRatio: window.devicePixelRatio, fit });
+  const canvas = document.createElement('canvas');
+  canvas.style.cssText = 'position:fixed;pointer-events:none;display:none;object-fit:cover;';
   const offscreen = canvas.transferControlToOffscreen();
   send({ type: 'open', url, authorization, canvas: offscreen, area: areaOf(area) }, [offscreen]);
 
   const api = {
+    surface: canvas,
     get duration() { return duration; },
     time,
     get playing() { return playback.playing; },
@@ -232,6 +235,9 @@ export async function createPlayer({ url, authorization, audio, canvas, area, si
       send({ type: 'resize', area: areaOf(newArea) });
     },
     get audioIndex() { return audioIndex; },
+    // The page's audio output applies the volume and is resumed by the page's gesture.
+    setVolume() {},
+    unlock() {},
     get audioTrackLabels() { return audioTrackLabels; },
     setAudioTrack(index) {
       if (!audioTrackLabels.length) return 'No playable audio track';

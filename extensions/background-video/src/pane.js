@@ -109,6 +109,7 @@ bindSlider('opacity');
 bindSelect('fit');
 bindSelect('area');
 bindSelect('subtitleLayer');
+bindSelect('engine');
 element('stats').addEventListener('change', (event) => toPage('stats', event.target.checked));
 element('see-through').addEventListener('change', (event) => {
   toPage('seeThrough', event.target.checked);
@@ -165,7 +166,7 @@ function renderDisplay(display) {
     setIfChanged(element(`${key}-value`), 'textContent', `${Math.round(Number(element(key).value) * 100)}%`);
     paintSlider(element(key));
   }
-  for (const key of ['fit', 'area', 'subtitleLayer']) setIfChanged(element(key), 'value', display[key]);
+  for (const key of ['fit', 'area', 'subtitleLayer', 'engine']) setIfChanged(element(key), 'value', display[key]);
   setIfChanged(element('see-through'), 'checked', Boolean(display.seeThrough));
   setIfChanged(element('show'), 'checked', display.show !== false);
 }
