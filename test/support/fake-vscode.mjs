@@ -14,6 +14,8 @@ export function resetState(overrides = {}) {
     inputs: [],
     quickPicks: [],
     configListeners: [],
+    themeKind: 2,
+    themeListeners: [],
     warningChoice: undefined,
     warnings: [],
     infos: [],
@@ -51,6 +53,7 @@ const vscode = {
   },
   TreeItemCollapsibleState: { None: 0, Collapsed: 1 },
   ConfigurationTarget: { Global: 1 },
+  ColorThemeKind: { Light: 1, Dark: 2, HighContrast: 3, HighContrastLight: 4 },
   ProgressLocation: { Notification: 15 },
   StatusBarAlignment: { Right: 2 },
   Uri: {
@@ -65,6 +68,7 @@ const vscode = {
   workspace: {
     getConfiguration: (section) => ({
       get: (key, fallback) => state.config[`${section}.${key}`] ?? fallback,
+      inspect: (key) => ({ globalValue: state.config[`${section}.${key}`] }),
       async update(key, value) {
         if (state.failConfigUpdate) throw new Error('Unable to write into user settings');
         const changed = `${section}.${key}`;
@@ -78,6 +82,13 @@ const vscode = {
     },
   },
   window: {
+    get activeColorTheme() {
+      return { kind: state.themeKind };
+    },
+    onDidChangeActiveColorTheme(listener) {
+      state.themeListeners.push(listener);
+      return { dispose() {} };
+    },
     showInputBox: async () => state.inputs.shift(),
     // Picks the item whose value is next in state.quickPicks, or cancels.
     async showQuickPick(items) {

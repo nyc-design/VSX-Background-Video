@@ -90,14 +90,8 @@ const INLINE_PAINTS = {
 // Canvases that paint a theme background into their pixels, which CSS can't clear, so an SVG filter
 // keys that color out (see updateKeys). colors lists the theme colors the canvas uses, first set wins.
 // The minimap and the overview ruler (the strip under the scroll bar) paint the editor background.
-// The terminal's GPU renderer (xterm's WebGL canvas) paints terminal.background, or without one the
-// color of the part it sits in.
-const terminalCanvas = (...parts) => parts.map((part) => `.monaco-workbench .part.${part} .xterm-screen > canvas`);
 const KEYED_CANVASES = [
   { id: 'background-view-editor-key', colors: ['editor.background'], selectors: ['.monaco-workbench .minimap canvas:not(.minimap-decorations-layer)', '.monaco-workbench .monaco-editor .decorationsOverviewRuler'] },
-  { id: 'background-view-panel-terminal-key', colors: ['terminal.background', 'panel.background'], selectors: terminalCanvas('panel') },
-  { id: 'background-view-editor-terminal-key', colors: ['terminal.background', 'editor.background'], selectors: terminalCanvas('editor') },
-  { id: 'background-view-sidebar-terminal-key', colors: ['terminal.background', 'sideBar.background'], selectors: terminalCanvas('sidebar', 'auxiliarybar') },
 ];
 // VS Code paints tabs and the current line from the theme service (inline styles and
 // theme rules, not variables), so they need their own !important rules.

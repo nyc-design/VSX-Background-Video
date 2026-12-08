@@ -4,6 +4,7 @@ const path = require('node:path');
 const { Library } = require('./library');
 const workbench = require('../../../shared/host/workbench.js');
 const { loadPane } = require('../../../shared/host/pane.js');
+const terminalClear = require('../../../shared/host/terminal-clear.js');
 const { DISPLAY_KEYS, PLAYER_NOT_RUNNING, SKIP_BACK_SECONDS, SKIP_FORWARD_SECONDS, withoutCredentials } = require('./common.js');
 
 const NAME = 'Background Video';
@@ -147,6 +148,7 @@ function activate(context) {
     if (!context.globalState.get(REMOVED_KEY)) return;
     await context.globalState.update(REMOVED_KEY, false);
     workbench.installAndOfferReload(NAME, installOptions(context));
+    await terminalClear.keepTerminalClear();
   }
 
   const handlers = {
@@ -198,6 +200,7 @@ function activate(context) {
   register('backgroundVideo.uninstall', async () => {
     uninstallPlayer();
     await context.globalState.update(REMOVED_KEY, true);
+    await terminalClear.releaseTerminalClear();
     // The page keeps the loaded player until it reloads, so stop its video now rather than
     // requiring a reload. A pane that isn't open has no player to stop in this window.
     const stopped = pane.isReady() && (await pane.relay('close').then(() => true, () => false));
@@ -214,6 +217,7 @@ function activate(context) {
   }));
 
   if (!context.globalState.get(REMOVED_KEY)) workbench.installAndOfferReload(NAME, installOptions(context));
+  context.subscriptions.push(terminalClear.watchTerminalClear(reportErrors, () => !context.globalState.get(REMOVED_KEY)));
   fs.rmSync(path.join(workbench.workbenchDir(), OLD_IMAGES_FOLDER), { recursive: true, force: true });
 }
 

@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const workbench = require('../../../shared/host/workbench.js');
 const { loadPane } = require('../../../shared/host/pane.js');
+const terminalClear = require('../../../shared/host/terminal-clear.js');
 const { AREAS, FITS, imageLabel } = require('./common.js');
 const { Store } = require('./store.js');
 const { ImageCache, checkImage, imageUrlProblem } = require('./cache.js');
@@ -69,6 +70,7 @@ function activate(context) {
     if (context.globalState.get(REMOVED_KEY)) {
       await context.globalState.update(REMOVED_KEY, false);
       workbench.installAndOfferReload(NAME, installOptions(context));
+      await terminalClear.keepTerminalClear();
     }
     if (!view) await vscode.commands.executeCommand('backgroundImages.pane.focus');
   }
@@ -189,11 +191,13 @@ function activate(context) {
   register('backgroundImages.uninstall', async () => {
     workbench.uninstallPageScript(PAGE_FOLDER, [PAGE_FOLDER, CACHE_FOLDER]);
     await context.globalState.update(REMOVED_KEY, true);
+    await terminalClear.releaseTerminalClear();
     const choice = await vscode.window.showInformationMessage(`${NAME} was removed from the editor. Reload to finish. Changing the images adds it back.`, 'Reload');
     if (choice) vscode.commands.executeCommand('workbench.action.reloadWindow');
   });
 
   if (!context.globalState.get(REMOVED_KEY)) workbench.installAndOfferReload(NAME, installOptions(context));
+  context.subscriptions.push(terminalClear.watchTerminalClear(reportErrors, () => !context.globalState.get(REMOVED_KEY)));
   Promise.resolve(store.importFrom(vscode.workspace.getConfiguration('backgroundVideo').get('images'))).finally(sync);
 }
 
