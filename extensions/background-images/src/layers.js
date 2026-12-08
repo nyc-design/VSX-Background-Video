@@ -1,6 +1,8 @@
-// One layer per area that has images. With See-through UI on, a layer sits behind the UI on a black
-// backing, so it hides the layers under it and its opacity works as brightness (see shared/page/stage.js
-// for the order). With it off, the layer is drawn over the UI at its opacity, with no backing.
+// One layer per area that has images. With See-through UI on, a layer sits behind the UI and its
+// opacity works as brightness: a picture is darkened with filter: brightness(), which keeps its
+// transparent pixels, so a PNG's clear parts show the layer under it (see shared/page/stage.js for the
+// order). A video has no transparent pixels, so it is faded over a black backing, which looks the same
+// and costs nothing per frame. With See-through off, the layer is drawn over the UI at its opacity.
 // The extension puts the files in background-images-cache (see cache.js), so they load from the
 // editor's own origin.
 //
@@ -82,6 +84,17 @@ export function createImageLayers({ onUnplayable, onShown }) {
     });
   }
 
+  // Applies the layer's look, e.g. { seeThrough: true, behindZ: '-2', opacity: '0.4', fit: 'cover' }, to
+  // what it shows now: the black backing only goes under a video (see the top of this file).
+  function applyLook(layer) {
+    const { seeThrough, behindZ, opacity, fit } = layer.look ?? {};
+    if (!behindZ) return;
+    Object.assign(layer.element.style, { zIndex: seeThrough ? behindZ : Z_INDEX.overImage, background: seeThrough && layer.video ? '#000' : 'transparent' });
+    const darken = seeThrough && opacity !== '1';
+    Object.assign(layer.image.style, { objectFit: fit, opacity: seeThrough ? '1' : opacity, filter: darken ? `brightness(${opacity})` : '' });
+    Object.assign(layer.canvas.style, { objectFit: fit, opacity });
+  }
+
   // Shows the layer's current file once it has decoded, so rotating never flashes an empty frame.
   async function show(layer) {
     const file = layer.files[layer.index];
@@ -113,6 +126,7 @@ export function createImageLayers({ onUnplayable, onShown }) {
       layer.canvas.style.display = 'none';
       layer.canvas.width = layer.canvas.height = 0;
     }
+    applyLook(layer);
     onShown(layer.area, file);
     watchPage();
   }
@@ -198,10 +212,8 @@ export function createImageLayers({ onUnplayable, onShown }) {
       layer.interval = Number(wanted.interval);
       if (filesChanged || currentChanged || timingChanged) schedule(layer);
       const behindZ = area === 'fullscreen' ? Z_INDEX.fullscreenImage : Z_INDEX.partImage;
-      Object.assign(layer.element.style, { zIndex: seeThrough ? behindZ : Z_INDEX.overImage, background: seeThrough ? '#000' : 'transparent' });
-      const opacity = String(wanted.opacity ?? 0.4);
-      const objectFit = wanted.fit === 'contain' ? 'contain' : 'cover';
-      for (const media of [layer.image, layer.canvas]) Object.assign(media.style, { opacity, objectFit });
+      layer.look = { seeThrough, behindZ, opacity: String(wanted.opacity ?? 0.4), fit: wanted.fit === 'contain' ? 'contain' : 'cover' };
+      applyLook(layer);
     }
     watchAreas(new Set(layers.keys()));
     layout();

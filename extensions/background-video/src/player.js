@@ -25,7 +25,8 @@ const EXTENSION_ID = __EXTENSION_ID__;
 const positionKey = (url) => `background-video:position:${withoutCredentials(url)}`;
 
 // The picture's element comes from the engine (see engines.js): a canvas, a <video>, or a container.
-// Behind the UI, a black backing under the video hides any background image (Background Images) in its area.
+// Behind the UI, a black backing under the picture hides any background image (Background Images) there;
+// with fit "contain" the bars beside the picture still show it (see layout).
 let surface = null;
 const videoBacking = document.createElement('div');
 videoBacking.style.cssText = `position:fixed;pointer-events:none;display:none;z-index:${Z_INDEX.video};background:#000;`;

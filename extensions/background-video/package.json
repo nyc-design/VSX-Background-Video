@@ -2,7 +2,7 @@
   "name": "background-video",
   "displayName": "Background Video",
   "description": "Plays a video (including MKV) behind the editor in code-server and VS Code Web, with each window playing its own.",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "icon": "media/logo.png",
   "publisher": "nyc-design",
   "license": "MIT",
@@ -254,7 +254,7 @@
             "Wasm-Player: FFmpeg remux to Media Source Extensions with the browser's own <video>.",
             "The extension's own WebCodecs player in a worker."
           ],
-          "default": "libmedia",
+          "default": "worker",
           "description": "The player engine. Changing it reopens the current video."
         },
         "backgroundVideo.webdavSources": {

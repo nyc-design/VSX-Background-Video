@@ -22,4 +22,4 @@ export const ENGINES = {
   libmedia: () => import('./engines/libmedia.js'),
   'wasm-player': () => import('./engines/wasm-player.js'),
 };
-export const DEFAULT_ENGINE = 'libmedia';
+export const DEFAULT_ENGINE = 'worker';

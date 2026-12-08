@@ -74,12 +74,12 @@ The editor's CSP only allows `https:` URLs from other origins.
   It also adds a `<script>` tag to `workbench.html`, which the page's `script-src 'self'` CSP allows.
   An editor update restores `workbench.html`, and the next activation adds the tag again.
 - **Player › Engine** (`backgroundVideo.engine`) picks how the film is played. Changing it reopens the current video at the same time.
-  - **libmedia** (default) uses [libmedia](https://github.com/zhaohappy/libmedia) 1.4.0, LGPL, copied unbundled from npm with its wasm decoders (`vendor/libmedia-wasm`), so nothing loads from a CDN.
+  - **Built-in worker** (default) is the extension's own WebCodecs player, described below. In Safari fullscreen it played smoothest and left the editor's UI smooth.
+  - **libmedia** uses [libmedia](https://github.com/zhaohappy/libmedia) 1.4.0, LGPL, copied unbundled from npm with its wasm decoders (`vendor/libmedia-wasm`), so nothing loads from a CDN.
     In Safari, libmedia remuxes the MKV to fragmented MP4 in a worker and feeds the browser's own `<video>` through a worker MediaSource, so Safari decodes, buffers, keeps sync and pauses.
     code-server sends `media-src 'self'`, and Chrome refuses any MediaSource under it (a worker's handle counts as `blob:`). There libmedia decodes with WebCodecs or wasm and draws to a canvas.
     `build.mjs` patches libmedia's MSE audio codec string to the spelling the browser accepts: Safari takes only `fLaC` and `Opus`. libmedia has no TrueHD decoder.
   - **Wasm-Player** uses [Wasm-Player](https://github.com/BigDonke/Wasm-Player) (`vendor/wasm-player`, see its `PATCHES.md`): FFmpeg in wasm remuxes to fragmented MP4, and transcodes TrueHD and DTS to AAC, for the browser's `<video>`. Its MediaSource lives on the page, which only Safari can attach under code-server's CSP.
-  - **Built-in worker** is the extension's own WebCodecs player, described below.
 - The built-in worker engine runs everything except the sound in one Web Worker per window (`engine-worker.js`), so a busy editor can't hold up the picture.
   The worker reads the file with HTTP range requests through [mediabunny](https://mediabunny.dev), decodes it with WebCodecs, and draws each frame to an `OffscreenCanvas` on the worker's own animation frames.
   In Safari 27 and Chrome 158 on a Mac, the worker drew every frame on time while the page's main thread was blocked for 2 seconds.
