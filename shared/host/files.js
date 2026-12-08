@@ -4,9 +4,11 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-function writeAtomically(file, content) {
+// mode sets the file's permissions, e.g. 0o600 for a file holding passwords.
+function writeAtomically(file, content, mode) {
   const temporary = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(temporary, content);
+  fs.writeFileSync(temporary, content, mode === undefined ? undefined : { mode });
+  if (mode !== undefined) fs.chmodSync(temporary, mode);
   fs.renameSync(temporary, file);
 }
 

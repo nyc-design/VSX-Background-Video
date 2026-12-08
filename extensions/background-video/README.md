@@ -44,7 +44,7 @@ The player finds each line through the file's index (Cues) and fetches only the 
 ## Library (WebDAV)
 
 The **Library** view browses WebDAV servers. Press **+** and enter the server URL, then a username and password if it needs them.
-The password is kept in the editor's secret storage; `backgroundVideo.webdavSources` only holds the name, URL and username.
+The sources and their passwords are kept in `library.json` in the extension's global storage, readable only by you. A Coder workspace shares that folder with every other workspace, so the Library is the same in each. Sources from earlier versions, which were kept in `backgroundVideo.webdavSources` with their passwords in the editor's secret storage, move there when the extension starts.
 The view lists folders, video files (`.mkv`, `.mp4`, `.m4v`, `.mov`, `.webm`). Clicking a video plays it.
 Listing runs in the extension host, so it needs no CORS. Playback runs in the browser, so it needs the same cross-origin access as any other URL (see below).
 

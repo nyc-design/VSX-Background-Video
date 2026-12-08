@@ -33,10 +33,16 @@ resetState();
 
 class EventEmitter {
   constructor() {
-    this.event = () => ({ dispose() {} });
+    this.listeners = [];
+    this.event = (listener) => {
+      this.listeners.push(listener);
+      return { dispose() {} };
+    };
   }
 
-  fire() {}
+  fire(value) {
+    for (const listener of this.listeners) listener(value);
+  }
 }
 
 const vscode = {

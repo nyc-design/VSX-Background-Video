@@ -177,7 +177,9 @@ function activate(context) {
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider('backgroundVideo.pane', pane, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.window.createTreeView('backgroundVideo.library', { treeDataProvider: library, showCollapseAll: true }),
+    library.watch(),
   );
+  reportErrors(() => library.importSettings());
 
   const register = (id, handler) => context.subscriptions.push(vscode.commands.registerCommand(id, (...args) => reportErrors(() => handler(...args))));
   register('backgroundVideo.open', async () => {
@@ -232,7 +234,6 @@ function activate(context) {
   });
 
   context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((event) => {
-    if (event.affectsConfiguration('backgroundVideo.webdavSources')) library.refresh();
     if (event.affectsConfiguration('backgroundVideo')) pane.postSettings();
   }));
 
