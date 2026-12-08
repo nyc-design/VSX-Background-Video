@@ -1,8 +1,6 @@
-// Runs in the workbench page. Demuxes the video with mediabunny over HTTP range
-// requests. Where the browser's Media Source Extensions take the video codec (Safari:
-// H.264 and HEVC), the video is remuxed into a muted <video> (see native-video.js);
-// otherwise it is decoded with WebCodecs and drawn to a canvas (see playback.js). Audio
-// always goes through Web Audio, so every audio codec works the same way on both paths.
+// Runs in the workbench page. The video is read, decoded and drawn in a Worker
+// (engine-worker.js), so the editor's work on this thread can't hold up a frame; this page
+// plays the decoded sound through Web Audio and keeps the clock (playback.js).
 //
 // Each browser window plays on its own: what it plays lives in this page (and its
 // sessionStorage, so a reload resumes), and commands and display settings arrive only
@@ -16,26 +14,6 @@ import { areaRect, createAreaWatcher } from '../../../shared/page/areas.js';
 import { isOwnPane } from '../../../shared/frames.js';
 import { DISPLAY_KEYS, PAGE_SOURCE, PANE_SOURCE, SKIP_BACK_SECONDS, SKIP_FORWARD_SECONDS, formatTime, withoutCredentials } from './common.js';
 
-// The player engine and mediabunny (about 775 KB together) load with the first video, not with every editor window.
-let engine = null;
-const loadEngine = async () => (engine ??= await Promise.all([import('mediabunny'), import('./playback.js'), import('./native-video.js')]));
-
-// Safari's WebCodecs has no decoder for these, so WebAssembly decoders (mediabunny's
-// libavcodec extensions, and wasm-audio-decoders for FLAC and multichannel Opus)
-// load on demand, only when a file's audio needs one.
-const extensionDecoders = {
-  ac3: () => import('@mediabunny/ac3').then((module) => module.registerAc3Decoder()),
-  eac3: () => import('@mediabunny/ac3').then((module) => module.registerAc3Decoder()),
-  dts: () => import('@mediabunny/dts').then((module) => module.registerDtsDecoder()),
-  truehd: () => import('@mediabunny/truehd').then((module) => module.registerTrueHdDecoder()),
-  flac: () => import('./wasm-audio-decoders.js').then((module) => module.registerFlacDecoder()),
-  opus: () => import('./wasm-audio-decoders.js').then((module) => module.registerOpusDecoder()),
-};
-// Each decoder registers once per page: registering FLAC or Opus again would add a second decoder.
-const registeredDecoders = new Set();
-
-// UrlSource's cache must hold playback.js's read-ahead (96 MB at most) plus what's being decoded.
-const CACHE_BYTES = 128 * 2 ** 20;
 const SAVE_POSITION_MS = 5000;
 const STATUS_MS = 500;
 const SUBTITLE_MS = 100;
@@ -45,30 +23,25 @@ const EXTENSION_ID = __EXTENSION_ID__;
 
 const positionKey = (url) => `background-video:position:${withoutCredentials(url)}`;
 
-// Exactly one surface shows the picture: the canvas, or a native player's own <video>.
-// Each native player gets a fresh <video>, because Safari can leave a reused one black after its
-// MediaSource is replaced (an H.264 film, then an HEVC one), while the sound plays on.
+// The picture's canvas. Each video gets a fresh one, because a canvas can be handed to a Worker
+// (transferControlToOffscreen) only once.
 // Behind the UI, a black backing under the video hides any background image (Background Images) in its area.
-const canvas = document.createElement('canvas');
-canvas.style.cssText = 'position:fixed;pointer-events:none;display:none;object-fit:cover;';
+const newCanvas = () => {
+  const element = document.createElement('canvas');
+  element.style.cssText = 'position:fixed;pointer-events:none;display:none;object-fit:cover;';
+  return element;
+};
+let canvas = newCanvas();
 const videoBacking = document.createElement('div');
 videoBacking.style.cssText = `position:fixed;pointer-events:none;display:none;z-index:${Z_INDEX.video};background:#000;`;
-let videoElement = null;
-const surfaces = () => (videoElement ? [canvas, videoElement] : [canvas]);
-const activeSurface = () => videoElement ?? canvas;
-function createVideoElement() {
-  const element = document.createElement('video');
-  element.style.cssText = canvas.style.cssText;
-  markLayer(element);
-  canvas.after(element);
-  return element;
-}
-// Frees what the last video held on screen: its <video>, and the canvas's pixels.
+const surfaces = () => [canvas];
+const activeSurface = () => canvas;
+// Frees what the last video held on screen.
 function clearSurfaces() {
-  videoElement?.remove();
-  videoElement = null;
-  canvas.width = canvas.height = 0;
-  canvas.style.display = 'none';
+  const fresh = markLayer(newCanvas());
+  canvas.replaceWith(fresh);
+  canvas = fresh;
+  laidOut = '';
 }
 const label = document.createElement('div');
 label.style.cssText = 'position:fixed;pointer-events:none;z-index:99999;display:none;padding:4px 8px;border-radius:4px;'
@@ -306,13 +279,6 @@ function playbackChanged() {
   sendStatus();
 }
 
-async function ensureDecoder(track) {
-  const loader = extensionDecoders[track.codec];
-  if (!loader || registeredDecoders.has(track.codec)) return;
-  await loader();
-  registeredDecoders.add(track.codec);
-}
-
 // Each call supersedes the one before: switching videos quickly must not leave an older
 // player running, drawing into the same picture.
 let openGeneration = 0;
@@ -352,49 +318,13 @@ async function open(url, authorization) {
   }
   try {
     loadSubtitles(url, authorization, current);
-    const [media, { createPlayer }, { nativeMimeType }] = await loadEngine();
+    const { createPlayer } = await import('./playback.js');
     signal.throwIfAborted();
-    const { ALL_FORMATS, Input, UrlSource } = media;
-    const requestInit = authorization ? { headers: { Authorization: authorization } } : {};
-    const input = new Input({ formats: ALL_FORMATS, source: new UrlSource(url, { requestInit, maxCacheSize: CACHE_BYTES, parallelism: 2 }) });
-    signal.addEventListener('abort', () => input.dispose(), { once: true });
-    const videoTrack = await input.getPrimaryVideoTrack();
-    signal.throwIfAborted();
-    if (!videoTrack) throw new Error('the file has no video track');
-    // WebCodecs and the canvas are used whenever the browser can decode the video, and a <video>
-    // only as the fallback. In Safari's native window fullscreen, a playing <video> makes macOS
-    // pace the whole window to the film (24 fps), so scrolling the editor stutters.
-    let nativeType = await nativeMimeType(videoTrack);
-    signal.throwIfAborted();
-    if (typeof VideoDecoder === 'function' || !nativeType) {
-      const canDecode = await videoTrack.canDecode();
-      signal.throwIfAborted();
-      if (canDecode) nativeType = null;
-      else if (!nativeType) {
-        const codec = videoTrack.codec ?? videoTrack.internalCodecId;
-        throw new Error(/mpeg2|mpeg-2/i.test(String(codec))
-          ? 'this is MPEG-2 video (DVD-era), which no browser can decode. Remux or re-encode it to H.264 or HEVC'
-          : `this browser can't decode ${codec} video`);
-      }
-    }
-    const audioTracks = [];
-    for (const track of await input.getAudioTracks()) {
-      signal.throwIfAborted();
-      await ensureDecoder(track);
-      signal.throwIfAborted();
-      if (await track.canDecode()) audioTracks.push(track);
-    }
-    signal.throwIfAborted();
-    if (nativeType) videoElement = createVideoElement();
     const created = await createPlayer({
-      media,
-      input,
-      videoTrack,
-      audioTracks,
-      nativeType,
+      url,
+      authorization,
       audio: audioOutput(),
       canvas,
-      videoElement,
       area: { rect: videoRect(), fit: view.fit },
       signal,
       onError: fail,
@@ -403,7 +333,7 @@ async function open(url, authorization) {
     });
     if (!current()) return created.dispose();
     player = created;
-    activeSurface().style.display = 'block';
+    canvas.style.display = 'block';
     laidOut = '';
     playerChanged();
     const saved = Number(localStorage.getItem(positionKey(url)));

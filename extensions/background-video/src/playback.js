@@ -1,173 +1,64 @@
-// Plays one opened file: the clock, audio scheduling, and the picture on the canvas or through
-// native-video.js. Nothing runs while paused: the render loop, the decoders and the read-ahead
-// wait for a playback change instead of polling.
+// The page's half of playing one file: the audio clock and sound, while engine-worker.js reads,
+// decodes and draws the picture in a Worker. The page only receives decoded audio (a few chunks a
+// second) and schedules it on the AudioContext, whose clock leads. Scheduled audio keeps playing
+// while the editor is busy, so it is scheduled AUDIO_AHEAD_SECONDS ahead (see engine-worker.js).
 //
-// Playback runs on three loops, so a slow network read or decode doesn't stall the picture:
-// - read-ahead walks the video packets up to READ_AHEAD_SECONDS ahead of the playhead, which keeps
-//   UrlSource's download running into its cache (each new range request costs a fresh round trip);
-// - the frame producer keeps a few decoded frames queued (VideoSampleSink);
-// - render (requestAnimationFrame) draws the frame due at the next screen refresh, then closes it.
-// Audio is decoded about a second ahead and scheduled on the AudioContext, whose clock leads.
-// The clock only runs while decoded audio covers it (see followAudio).
-import { createNativeVideo } from './native-video.js';
-import { contiguousBuffers } from './audio-timeline.js';
-import { createWakeup, sleep } from './common.js';
+// The clock only runs while decoded audio covers it (see followAudio), and each clock change is
+// posted to the worker as a mapping from media time to wall time, which the worker runs on by itself.
 
-// The byte cap bounds memory: UrlSource's cache (CACHE_BYTES, in player.js) must hold the read-ahead
-// plus what's being decoded, e.g. 30 s of a 24 Mbit/s 4K file is about 90 MB.
-const READ_AHEAD_SECONDS = 30;
-const READ_AHEAD_BYTES = 96 * 2 ** 20;
 // Starting, or running dry, waits until this much sound is decoded.
 const AUDIO_START_SECONDS = 0.5;
-// How far ahead of the clock audio is decoded.
-const AUDIO_AHEAD_SECONDS = 1;
-// While playing, how often the clock checks that decoded audio still covers it.
-const FOLLOW_MS = 100;
-// 4K frames hold scarce hardware decoder surfaces, so fewer are queued.
-const queueSizeFor = (track) => (track.displayWidth * track.displayHeight > 2.5e6 ? 3 : 6);
+// While playing, how often the clock checks that decoded audio still covers it, and re-posts the mapping.
+const FOLLOW_MS = 250;
+const WORKER_URL = new URL('./engine-worker.js', import.meta.url);
 
-// The canvas is only as large as its area on screen in device pixels (never larger than the video),
-// keeping the aspect ratio. A 4K frame drawn into a 3024-pixel-wide MacBook window needs 40% fewer
-// pixels, which saves both memory and drawing time. Returns whether the size changed.
-function sizeCanvas(canvas, videoTrack, rect, fit) {
-  const coverScale = Math.max(rect.width / videoTrack.displayWidth, rect.height / videoTrack.displayHeight);
-  const containScale = Math.min(rect.width / videoTrack.displayWidth, rect.height / videoTrack.displayHeight);
-  const scale = Math.min(1, (fit === 'cover' ? coverScale : containScale) * window.devicePixelRatio) || 1;
-  const width = Math.round(videoTrack.displayWidth * scale);
-  const height = Math.round(videoTrack.displayHeight * scale);
-  if (canvas.width === width && canvas.height === height) return false;
-  canvas.width = width;
-  canvas.height = height;
-  return true;
-}
-
+// Opens url in a new engine Worker drawing to canvas (sized for area, { rect, fit }).
 // audio is { context, output }: the page's AudioContext and the node sound goes to.
-// nativeType is the MSE MIME type when the video plays through videoElement, else null and the
-// picture goes to canvas, sized for area ({ rect, fit }).
 // onChange is called when playback starts or stops, including at the end of the film.
-export async function createPlayer({ media, input, videoTrack, audioTracks, nativeType, audio, canvas, videoElement, area, signal, onError, onChange, onNotice }) {
-  const { AudioBufferSink, EncodedPacketSink, VideoSampleSink } = media;
+export async function createPlayer({ url, authorization, audio, canvas, area, signal, onError, onChange, onNotice }) {
   const { context } = audio;
-  const duration = await input.computeDuration();
-  signal.throwIfAborted();
-  const videoSink = new VideoSampleSink(videoTrack);
-  const packetSink = new EncodedPacketSink(videoTrack);
-  const queueSize = queueSizeFor(videoTrack);
-  const frameInterval = 1 / 60;
-  let audioIndex = 0;
-  let audioSink = audioTracks.length ? new AudioBufferSink(audioTracks[0]) : null;
+  const worker = new Worker(WORKER_URL, { type: 'module', name: 'background-video' });
+  const send = (message, transfer) => worker.postMessage(message, transfer);
+  let opened;
+  const openedPromise = new Promise((resolve, reject) => { opened = { resolve, reject }; });
+  let statsLine = '';
 
-  // generation changes on every seek; loops from an older generation stop and close what they hold.
-  // playing is what the viewer asked for; clockRunning is whether media time advances.
-  const playback = { playing: false, clockRunning: false, ended: false, startTime: 0, timeAtStart: 0, generation: 0, disposed: false };
-  // changes wakes the loops waiting while paused; frameRoom wakes the producer when a frame is used.
-  const changes = createWakeup();
-  const frameRoom = createWakeup();
-  let frames = [];
-  // The timestamp of the newest decoded frame, e.g. 12.5 while the producer is at 12.5 s.
-  let decodedUpTo = 0;
-  let producerDone = false;
-  let readAhead = { seconds: 0, bytes: 0 };
-  let renderRequest = 0;
-  let followTimer = null;
-  // Decoded audio waiting to play, as { buffer, timestamp, node }. Pausing stops the
-  // nodes but keeps the buffers and the iterator, so resuming is instant.
-  let audioIterator = null;
-  let audioQueue = [];
+  const playback = { playing: false, clockRunning: false, ended: false, startTime: 0, timeAtStart: 0, disposed: false };
+  // audioGeneration changes on every seek or track change; chunks from an older one are dropped.
+  let audioGeneration = 0;
+  let audioIndex = 0;
+  let audioRunning = false;
   let audioEnded = false;
-  // Counters for the stats overlay, reset each time they're taken.
-  const stats = { dropped: 0, starved: 0, longestStarve: 0, maxFrameGap: 0, drawTime: 0, draws: 0 };
-  let starvedSince = 0;
-  let lastRender = 0;
+  // Decoded audio waiting to play, as { buffer, timestamp, node }. Pausing stops the nodes but
+  // keeps the buffers, so resuming is instant.
+  let audioQueue = [];
+  let followTimer = null;
+  let audioTrackLabels = [];
+  let duration = 0;
 
   // The AudioContext time being heard at a performance.now() moment. Safari's currentTime moves in
   // coarse steps, so the offset between the two clocks is smoothed, and reset when it jumps.
+  // WebKit's getOutputTimestamp() reports performanceTime at twice the real rate (7095 ms after
+  // 3.5 s), so a stamp is only used when its performanceTime is close to performance.now().
   let clockOffset = null;
   function contextTimeAt(performanceNow) {
     const stamp = context.getOutputTimestamp?.();
-    const raw = stamp?.performanceTime > 0
+    const raw = stamp?.performanceTime > 0 && Math.abs(stamp.performanceTime - performance.now()) < 250
       ? stamp.contextTime - stamp.performanceTime / 1000
       : context.currentTime - performance.now() / 1000;
     clockOffset = clockOffset === null || Math.abs(raw - clockOffset) > 0.05 ? raw : clockOffset + 0.05 * (raw - clockOffset);
     return clockOffset + performanceNow / 1000;
   }
-  const time = () => (playback.clockRunning ? context.currentTime - playback.startTime + playback.timeAtStart : playback.timeAtStart);
-  // The media time on screen at a performance.now() moment, following the audio being heard.
-  const mediaTimeAt = (performanceNow) => (playback.clockRunning ? contextTimeAt(performanceNow) - playback.startTime + playback.timeAtStart : playback.timeAtStart);
-
-  const native = nativeType && await createNativeVideo({
-    media,
-    element: videoElement,
-    videoTrack,
-    mimeType: nativeType,
-    duration,
-    clock: { get playing() { return playback.clockRunning; }, heardTime: () => mediaTimeAt(performance.now()) },
-    signal,
-    onError,
-  });
-  const drawingContext = native ? null : canvas.getContext('2d', { alpha: false });
-
-  async function runProducer(generation, start) {
-    let iterator;
-    try {
-      iterator = videoSink.samples(start);
-      for await (const sample of iterator) {
-        if (generation !== playback.generation || playback.disposed) {
-          sample.close();
-          return;
-        }
-        frames.push(sample);
-        decodedUpTo = sample.timestamp;
-        // While paused, the frame for the playhead (after a seek, say) is drawn once.
-        if (!playback.clockRunning) requestRender();
-        while (frames.length >= queueSize && generation === playback.generation && !playback.disposed) await frameRoom.wait();
-      }
-      if (generation === playback.generation) producerDone = true;
-    } catch (error) {
-      if (!playback.disposed && generation === playback.generation) onError(error);
-    } finally {
-      try { await iterator?.return(); } catch (caught) {
-        if (!playback.disposed && generation === playback.generation) onError(caught);
-      }
-    }
-  }
-
-  async function runReadAhead(generation, start) {
-    try {
-      let packet = (await packetSink.getKeyPacket(start)) ?? (await packetSink.getFirstPacket());
-      // Sizes of the packets between the playhead and the read position, as [timestamp, bytes].
-      const pending = [];
-      let pendingBytes = 0;
-      while (packet && generation === playback.generation && !playback.disposed) {
-        const now = time();
-        while (pending.length && pending[0][0] < now) pendingBytes -= pending.shift()[1];
-        readAhead = { seconds: Math.max(0, packet.timestamp - now), bytes: pendingBytes };
-        if (packet.timestamp - now > READ_AHEAD_SECONDS || pendingBytes > READ_AHEAD_BYTES) {
-          // The playhead only moves while the clock runs.
-          await (playback.clockRunning ? sleep(250) : changes.wait());
-          continue;
-        }
-        pending.push([packet.timestamp, packet.byteLength]);
-        pendingBytes += packet.byteLength;
-        packet = await packetSink.getNextPacket(packet);
-      }
-    } catch (error) {
-      if (!playback.disposed) console.error('background-video: read-ahead', error);
-    }
-  }
-
-  // Starts decoding and reading from timeAtStart, dropping everything queued for the old position.
-  function restartVideo() {
-    if (native) return native.seek(playback.timeAtStart);
-    const generation = ++playback.generation;
-    for (const frame of frames) frame.close();
-    frames = [];
-    decodedUpTo = playback.timeAtStart;
-    producerDone = false;
-    frameRoom.notify();
-    changes.notify();
-    runProducer(generation, playback.timeAtStart);
-    runReadAhead(generation, playback.timeAtStart);
+  // Sound leads the clock. A film without sound follows wall time instead, so it also plays while
+  // the AudioContext is suspended (Safari suspends it until the first click).
+  const clockSeconds = () => (audioTrackLabels.length ? context.currentTime : performance.now() / 1000);
+  const time = () => (playback.clockRunning ? clockSeconds() - playback.startTime + playback.timeAtStart : playback.timeAtStart);
+  // Tells the worker which media time is heard now; it runs the clock on from there.
+  function postClock() {
+    const now = performance.now();
+    const clockNow = audioTrackLabels.length ? contextTimeAt(now) : now / 1000;
+    const mediaTime = playback.clockRunning ? clockNow - playback.startTime + playback.timeAtStart : playback.timeAtStart;
+    send({ type: 'clock', running: playback.clockRunning, mediaTime, epoch: performance.timeOrigin + now });
   }
 
   function scheduleBuffer(entry) {
@@ -180,68 +71,38 @@ export async function createPlayer({ media, input, videoTrack, audioTracks, nati
     node.start(Math.max(startAt, context.currentTime), offset);
     entry.node = node;
   }
-
   function dropPlayedAudio() {
     const now = time();
     audioQueue = audioQueue.filter((entry) => entry.timestamp + entry.buffer.duration > now);
   }
-
-  async function runAudio(iterator) {
-    try {
-      for await (const { buffer, timestamp } of iterator) {
-        if (iterator !== audioIterator || playback.disposed) return;
-        const entry = { buffer, timestamp, node: null };
-        audioQueue.push(entry);
-        if (playback.clockRunning) scheduleBuffer(entry);
-        else followAudio();
-        // Stay about a second ahead of the clock, and hold while paused.
-        while (iterator === audioIterator && !playback.disposed) {
-          if (!playback.playing) {
-            await changes.wait();
-            continue;
-          }
-          const ahead = timestamp - time() - AUDIO_AHEAD_SECONDS;
-          if (ahead < 0) break;
-          await sleep(Math.min(500, ahead * 1000 + 10));
-        }
-        dropPlayedAudio();
-      }
-      if (iterator === audioIterator) {
-        audioEnded = true;
-        followAudio();
-      }
-    } catch (error) {
-      if (playback.disposed || iterator !== audioIterator) return;
-      // A failed read (e.g. a dropped connection) would otherwise leave the film silent until the next seek.
-      console.error('background-video: audio, restarting', error);
-      onNotice(`Background video: audio failed (${error?.message ?? error}), retrying`, 5000);
-      await sleep(1000);
-      if (iterator !== audioIterator || playback.disposed) return;
-      resetAudio();
-      if (playback.playing) startAudio(time());
-    }
+  function receiveAudio({ generation, timestamp, sampleRate, channels }) {
+    if (generation !== audioGeneration || playback.disposed) return;
+    const buffer = new AudioBuffer({ numberOfChannels: channels.length, sampleRate, length: channels[0].length });
+    channels.forEach((samples, channel) => buffer.copyToChannel(samples, channel));
+    const entry = { buffer, timestamp, node: null };
+    audioQueue.push(entry);
+    if (playback.clockRunning) scheduleBuffer(entry);
+    else followAudio();
+    dropPlayedAudio();
   }
-
   function startAudio(from) {
-    audioIterator = contiguousBuffers(audioSink.buffers(from));
-    runAudio(audioIterator);
+    audioRunning = true;
+    send({ type: 'startAudio', generation: audioGeneration, track: audioIndex, from });
   }
-
   function silenceAudio() {
     for (const entry of audioQueue) {
       entry.node?.stop();
       entry.node = null;
     }
   }
-
   // A seek or a track change needs audio from a new position, so the decoded queue is dropped.
   function resetAudio() {
-    audioIterator?.return().catch(() => {});
-    audioIterator = null;
+    audioGeneration += 1;
+    audioRunning = false;
+    send({ type: 'stopAudio' });
     silenceAudio();
     audioQueue = [];
     audioEnded = false;
-    changes.notify();
   }
 
   // Audio is the clock, so the clock waits for decoded sound instead of running on without it.
@@ -252,24 +113,20 @@ export async function createPlayer({ media, input, videoTrack, audioTracks, nati
     return last ? last.timestamp + last.buffer.duration - time() : 0;
   };
   function startClock() {
-    playback.startTime = context.currentTime;
+    playback.startTime = clockSeconds();
     playback.clockRunning = true;
-    lastRender = 0;
     for (const entry of audioQueue) scheduleBuffer(entry);
-    native?.play();
-    requestRender();
-    changes.notify();
+    postClock();
   }
   function stopClock() {
     playback.timeAtStart = time();
     playback.clockRunning = false;
     silenceAudio();
-    native?.pause();
-    changes.notify();
+    postClock();
   }
   function followAudio() {
     if (!playback.playing || playback.disposed) return;
-    const needsAudio = Boolean(audioSink) && !audioEnded;
+    const needsAudio = audioTrackLabels.length > 0 && !audioEnded;
     if (!playback.clockRunning && (!needsAudio || audioAhead() >= AUDIO_START_SECONDS)) startClock();
     else if (playback.clockRunning && needsAudio && audioAhead() <= 0) stopClock();
   }
@@ -279,101 +136,82 @@ export async function createPlayer({ media, input, videoTrack, audioTracks, nati
     stopPlaying();
     onNotice('Finished');
   }
-
   // Returns whether playback was running.
   function stopPlaying() {
     if (!playback.playing) return false;
     if (playback.clockRunning) stopClock();
     playback.playing = false;
+    send({ type: 'playing', playing: false });
     clearInterval(followTimer);
     followTimer = null;
-    changes.notify();
     onChange();
     return true;
   }
-
-  // runAudio can sit in a slow read, so running dry is also checked on a timer. The canvas path
-  // notices the end of the film in render; the native path notices it here.
   function whilePlaying() {
     followAudio();
-    if (native && playback.clockRunning && time() >= duration - 0.05) finish();
+    if (playback.clockRunning) {
+      postClock();
+      if (time() >= duration - 0.05) finish();
+    }
   }
 
-  function requestRender() {
-    if (!renderRequest && !native && !playback.disposed) renderRequest = requestAnimationFrame(render);
-  }
+  worker.onmessage = ({ data }) => {
+    if (data.type === 'opened') opened.resolve(data);
+    if (data.type === 'audio') receiveAudio(data);
+    if (data.type === 'audioEnded' && data.generation === audioGeneration) {
+      audioEnded = true;
+      followAudio();
+    }
+    if (data.type === 'audioFailed' && data.generation === audioGeneration) {
+      // A failed read (e.g. a dropped connection) would otherwise leave the film silent until the next seek.
+      onNotice(`Background video: audio failed (${data.message}), retrying`, 5000);
+      setTimeout(() => {
+        if (playback.disposed) return;
+        resetAudio();
+        if (playback.playing) startAudio(time());
+      }, 1000);
+    }
+    if (data.type === 'stats') statsLine = data.line;
+    if (data.type === 'error') {
+      opened.reject(new Error(data.message));
+      if (!playback.disposed) onError(new Error(data.message));
+    }
+  };
+  worker.onerror = (event) => {
+    event.preventDefault();
+    const error = new Error(event.message || 'the video engine failed to start');
+    opened.reject(error);
+    if (!playback.disposed) onError(error);
+  };
 
-  // Draws the latest frame due by the next screen refresh. Frames passed over are counted as dropped;
-  // an empty queue while playing counts as starved (the decoder or the network is behind).
-  // It runs every frame only while the clock runs; while paused, requestRender draws once.
-  function render(now) {
-    renderRequest = 0;
-    if (playback.disposed) return;
-    if (lastRender && playback.clockRunning) stats.maxFrameGap = Math.max(stats.maxFrameGap, now - lastRender);
-    lastRender = now;
-    const target = mediaTimeAt(now) + (playback.clockRunning ? frameInterval : 0);
-    if (playback.clockRunning && target >= duration && producerDone && !frames.length) {
-      finish();
-      return;
-    }
-    let chosen = null;
-    // A quarter-frame of tolerance keeps a frame that is due right at the refresh from flickering a frame late.
-    while (frames.length && frames[0].timestamp <= target + frameInterval / 4) {
-      if (chosen) {
-        chosen.close();
-        if (playback.clockRunning) stats.dropped += 1;
-      }
-      chosen = frames.shift();
-    }
-    if (chosen) {
-      const started = performance.now();
-      chosen.draw(drawingContext, 0, 0, canvas.width, canvas.height);
-      stats.drawTime += performance.now() - started;
-      stats.draws += 1;
-      chosen.close();
-      frameRoom.notify();
-      if (starvedSince) {
-        stats.longestStarve = Math.max(stats.longestStarve, now - starvedSince);
-        starvedSince = 0;
-      }
-    } else if (playback.clockRunning && !frames.length && !producerDone && !starvedSince) {
-      starvedSince = now;
-      stats.starved += 1;
-    }
-    if (playback.clockRunning) requestRender();
-  }
+  const areaOf = ({ rect, fit }) => ({ width: rect.width, height: rect.height, devicePixelRatio: window.devicePixelRatio, fit });
+  const offscreen = canvas.transferControlToOffscreen();
+  send({ type: 'open', url, authorization, canvas: offscreen, area: areaOf(area) }, [offscreen]);
 
   const api = {
-    duration,
+    get duration() { return duration; },
     time,
     get playing() { return playback.playing; },
     get buffering() { return playback.playing && !playback.clockRunning; },
     get ended() { return playback.ended; },
-    // The stats overlay's text since the last call.
+    // The stats overlay's text since the last call; the worker answers with the next one.
     takeStatsLine() {
-      const drawAverage = stats.draws ? stats.drawTime / stats.draws : 0;
-      const videoLine = native ? native.takeStatsLine() : `canvas · decoded ahead ${frames.length}/${queueSize}`
-        + ` · downloaded ahead ${readAhead.seconds.toFixed(1)} s (${(readAhead.bytes / 2 ** 20).toFixed(0)} MB)`
-        + `\ndropped ${stats.dropped} · starved ${stats.starved} (longest ${Math.round(stats.longestStarve)} ms)`
-        + ` · longest gap between frames ${Math.round(stats.maxFrameGap)} ms · draw ${drawAverage.toFixed(1)} ms`;
-      Object.assign(stats, { dropped: 0, starved: 0, longestStarve: 0, maxFrameGap: 0, drawTime: 0, draws: 0 });
-      return `${videoTrack.codec} ${videoTrack.displayWidth}×${videoTrack.displayHeight} · ${videoLine}`
-        + `\naudio ${audioTracks[audioIndex]?.codec ?? 'none'} · ${audioQueue.length} buffers queued · output latency ${Math.round((context.outputLatency ?? context.baseLatency ?? 0) * 1000)} ms`;
+      send({ type: 'stats' });
+      return `${statsLine || '…'}\naudio ${audioQueue.length} chunks queued (${Math.max(0, audioAhead()).toFixed(1)} s)`
+        + ` · output latency ${Math.round((context.outputLatency ?? context.baseLatency ?? 0) * 1000)} ms`;
     },
     play() {
       if (playback.playing || playback.disposed) return;
       playback.playing = true;
-      if (audioSink && !audioIterator) startAudio(playback.timeAtStart);
+      send({ type: 'playing', playing: true });
+      if (audioTrackLabels.length && !audioRunning) startAudio(playback.timeAtStart);
       dropPlayedAudio();
       followTimer = setInterval(whilePlaying, FOLLOW_MS);
       followAudio();
-      changes.notify();
       onChange();
     },
     pause() {
-      // A decoder that fell behind the sound would otherwise decode its whole backlog while
-      // paused, only to reach the playhead. Starting again there decodes one group of pictures.
-      if (stopPlaying() && !native && decodedUpTo < playback.timeAtStart - 1) restartVideo();
+      stopPlaying();
     },
     // Leaves playback paused at seconds; the page resumes it if wanted.
     seekTo(seconds) {
@@ -381,53 +219,48 @@ export async function createPlayer({ media, input, videoTrack, audioTracks, nati
       resetAudio();
       playback.timeAtStart = Math.min(Math.max(0, seconds), duration);
       playback.ended = false;
-      restartVideo();
+      postClock();
+      send({ type: 'seek', time: playback.timeAtStart });
     },
-    // Redraws from the current time, e.g. after the tab was hidden (requestAnimationFrame stops).
+    // Redraws from the current time, e.g. after the tab was hidden (animation frames stop).
     resyncVideo() {
-      if (native) return;
-      if (playback.clockRunning) {
-        playback.timeAtStart = time();
-        playback.startTime = context.currentTime;
-      }
-      restartVideo();
+      postClock();
+      send({ type: 'resync' });
     },
     // Fits the canvas to a new area, e.g. { rect: { width: 1512, height: 900 }, fit: 'cover' }.
-    // Resizing clears the canvas, so the current frame is decoded again.
-    resize({ rect, fit }) {
-      if (!native && sizeCanvas(canvas, videoTrack, rect, fit)) api.resyncVideo();
+    resize(newArea) {
+      send({ type: 'resize', area: areaOf(newArea) });
     },
     get audioIndex() { return audioIndex; },
-    audioTrackLabels: audioTracks.map((track, index) => `${index + 1}. ${track.codec} ${track.numberOfChannels}ch ${track.languageCode ?? ''}`.trim()),
+    get audioTrackLabels() { return audioTrackLabels; },
     setAudioTrack(index) {
-      if (!audioTracks.length) return 'No playable audio track';
+      if (!audioTrackLabels.length) return 'No playable audio track';
       const wasPlaying = stopPlaying();
       resetAudio();
-      audioIndex = ((index % audioTracks.length) + audioTracks.length) % audioTracks.length;
-      audioSink = new AudioBufferSink(audioTracks[audioIndex]);
+      audioIndex = ((index % audioTrackLabels.length) + audioTrackLabels.length) % audioTrackLabels.length;
       if (wasPlaying) api.play();
-      return `Audio ${api.audioTrackLabels[audioIndex]}`;
+      return `Audio ${audioTrackLabels[audioIndex]}`;
     },
     dispose() {
       if (playback.disposed) return;
       stopPlaying();
-      playback.disposed = true;
       resetAudio();
-      playback.generation += 1;
-      for (const frame of frames) frame.close();
-      frames = [];
-      frameRoom.notify();
-      cancelAnimationFrame(renderRequest);
-      native?.dispose();
+      playback.disposed = true;
+      send({ type: 'dispose' });
+      // The worker's dispose closes its frames and downloads; terminating it afterwards frees the rest.
+      setTimeout(() => worker.terminate(), 1000);
     },
   };
 
   signal.addEventListener('abort', api.dispose, { once: true });
-  if (signal.aborted) { api.dispose(); signal.throwIfAborted(); }
-  if (native) native.start(playback.timeAtStart);
-  else {
-    sizeCanvas(canvas, videoTrack, area.rect, area.fit);
-    restartVideo();
+  try {
+    const info = await openedPromise;
+    duration = info.duration;
+    audioTrackLabels = info.audioTrackLabels;
+  } catch (error) {
+    api.dispose();
+    throw error;
   }
+  signal.throwIfAborted();
   return api;
 }

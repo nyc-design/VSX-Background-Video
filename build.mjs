@@ -30,11 +30,12 @@ async function buildExtension(folder, page) {
   cpSync('node_modules/@vscode/codicons/dist/codicon.ttf', at('dist/pane/codicon.ttf'));
   cpSync('shared/pane/base.css', at('dist/pane/base.css'));
 
-  // Runs in the workbench page. Splitting keeps lazily imported code (the video engine, mediabunny and
-  // each WebAssembly audio decoder) in its own chunks, which load only when needed.
+  // Runs in the workbench page, plus any Worker scripts it starts (page.workers). Splitting keeps lazily
+  // imported code (the video engine, mediabunny and each WebAssembly audio decoder) in its own chunks,
+  // which load only when needed.
   await esbuild.build({
     ...browser,
-    entryPoints: [at(page.entry)],
+    entryPoints: [at(page.entry), ...(page.workers ?? []).map(at)],
     outdir: at(page.outdir),
     splitting: true,
     format: 'esm',
@@ -45,5 +46,5 @@ async function buildExtension(folder, page) {
   });
 }
 
-await buildExtension('background-video', { entry: 'src/player.js', outdir: 'dist/player' });
+await buildExtension('background-video', { entry: 'src/player.js', workers: ['src/engine-worker.js'], outdir: 'dist/player' });
 await buildExtension('background-images', { entry: 'src/page.js', outdir: 'dist/page' });
