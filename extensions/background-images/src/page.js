@@ -18,15 +18,21 @@ const STORAGE_KEY = 'background-images:layers';
 const REFETCH_MS = 2000;
 
 const stage = joinStage('images');
-// The pane that last sent layers, and the video files this browser couldn't play. The page may find
-// one before any pane has sent layers (from the cached ones), so each pane that sends hears them all.
+// The pane that last sent layers, the video files this browser couldn't play, and the file each area
+// shows, e.g. { editor: '3f9c0a1be2d47781.jpg' }. The page may find these before any pane has sent
+// layers (from the cached ones), so each pane that sends hears them all.
 let pane = null;
 const unplayable = new Set();
-const reportUnplayable = () => pane?.postMessage({ source: PAGE_SOURCE, unplayable: [...unplayable] }, '*');
+const showing = {};
+const reportToPane = () => pane?.postMessage({ source: PAGE_SOURCE, unplayable: [...unplayable], showing }, '*');
 const images = createImageLayers({
   onUnplayable: (file) => {
     unplayable.add(file);
-    reportUnplayable();
+    reportToPane();
+  },
+  onShown: (area, file) => {
+    showing[area] = file;
+    reportToPane();
   },
 });
 let current = '';
@@ -77,5 +83,5 @@ window.addEventListener('message', (event) => {
   const newPane = pane !== event.source;
   pane = event.source;
   apply(message.layers, true);
-  if (newPane && unplayable.size) reportUnplayable();
+  if (newPane) reportToPane();
 });

@@ -10,7 +10,7 @@ Open **Background Images** in the activity bar. The **Images** pane has:
 - **Show images**, which turns images on or off in every window and workspace (also **Background Images: Show Images** and **Hide Images** in the Command Palette).
 - **See-through UI**, which works like Background Video's: on, the pictures sit behind a transparent UI; off, they're drawn over the UI at the area's opacity.
 - **Area**, which picks the area the controls below edit. Each area keeps its own images, **Opacity**, **Fit** (Cover fills and crops, Contain shows the whole image) and rotation. With See-through on, opacity works as brightness, because each picture sits on black.
-- The area's list. Click a row to show that image in the area; the highlighted row is the one showing, and rotation goes on from it. Hover a row to **save** a URL image or **remove** it from the area.
+- The area's list. Click a row to show that image in the area. The highlighted row is the one this window shows, so it follows rotation, which goes on from the row you click. Hover a row to **save** a URL image or **remove** it from the area.
 - A URL field, and **Upload** for files on your computer. You can also drop files on the pane.
 - An area can hold a short video (MP4, M4V, MOV or WebM) instead of a picture. It loops, muted, as an animated background. A video the browser can't play is marked in the list; use an H.264 MP4 or a WebM. Safari plays HEVC, Chromium usually doesn't.
 - **Rotate**, which moves to the area's next image at the interval set by the slider (10 seconds to an hour).
@@ -25,7 +25,7 @@ The first time, the extension adds its script to the editor page and asks you to
 An upload is always saved. A URL image is fetched again in each workspace until you save it; once saved, it shows even if the URL goes away.
 Saved images are kept in the extension's global storage (`User/globalStorage/nyc-design.background-images/saved/`), which survives restarts. In Coder-Workspaces every workspace mounts that folder from the host, so they all share it. Only images you upload or save go there.
 
-The **Saved Images** view lists them, with the areas each one is shown in. Click one to open it, or use its menu to show it in an area, rename it or delete it.
+The **Saved Images** view lists them, with the areas each one is shown in. Click one to open it. The buttons on its row show it in an area or delete it, and its menu also renames it.
 Deleting a saved URL image returns its areas to the URL; deleting an upload removes it from its areas.
 
 ## What is kept where

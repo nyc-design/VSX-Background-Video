@@ -6,7 +6,7 @@ const repoRoot = new URL('../../extensions/background-images/', import.meta.url)
 let paneScript;
 before(async () => { paneScript = await bundlePane(`${repoRoot}src/pane.js`); });
 
-const group = (images = [], fit = 'cover', opacity = 0.4) => ({ images, opacity, fit, rotate: false, interval: 300 });
+const group = (images = [], fit = 'cover', opacity = 0.4) => ({ images, current: 0, opacity, fit, rotate: false, interval: 300 });
 const STATE = {
   enabled: true,
   seeThrough: false,
@@ -70,4 +70,18 @@ test('a video the page can\'t play is marked in its row, and only the page may s
   pane.raw({ ...report, source: pane.top });
   assert.equal(pane.element('image-list').children[1].children[0].className, 'name failed');
   assert.match(pane.element('status').textContent, /Can't play loop.mp4 in this browser/);
+});
+
+test('the highlighted row follows the image the page shows, e.g. when the area rotates', () => {
+  const pane = loadPaneScript(paneScript);
+  pane.fromExtension({ type: 'state', state: STATE, layers: LAYERS, sources: SOURCES });
+  pane.element('area').value = 'editor';
+  pane.element('area').dispatch('change');
+  const selectedRows = () => pane.element('image-list').children.map((row) => row.attributes['aria-selected']);
+  assert.deepEqual(selectedRows(), ['true', 'false'], 'the current image until the page says otherwise');
+  pane.raw({ data: { source: 'background-images-page', unplayable: [], showing: { editor: '0123456789abcdef.mp4' } }, source: pane.top });
+  assert.deepEqual(selectedRows(), ['false', 'true']);
+  // Clicking the row on screen makes it the current one, so rotation goes on from it.
+  pane.element('image-list').children[1].dispatch('click');
+  assert.deepEqual(pane.toExtension.at(-1), { type: 'change', action: 'current', area: 'editor', index: 1 });
 });

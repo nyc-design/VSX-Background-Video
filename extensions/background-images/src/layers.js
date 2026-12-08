@@ -19,8 +19,9 @@ const IMAGE_BASE = new URL('../background-images-cache/', import.meta.url);
 // The layers the extension last wrote.
 export const LAYERS_URL = new URL('layers.json', IMAGE_BASE);
 
-// onUnplayable(file) is called with a video file this browser can't play.
-export function createImageLayers({ onUnplayable }) {
+// onUnplayable(file) is called with a video file this browser can't play, and onShown(area, file)
+// with each file an area starts showing, e.g. when it rotates, so the pane can highlight it.
+export function createImageLayers({ onUnplayable, onShown }) {
   // Holds the layers without boxing them: display:contents makes no box and no stacking context,
   // so each layer's z-index places it among the page's own layers.
   const container = document.createElement('div');
@@ -112,6 +113,7 @@ export function createImageLayers({ onUnplayable }) {
       layer.canvas.style.display = 'none';
       layer.canvas.width = layer.canvas.height = 0;
     }
+    onShown(layer.area, file);
     watchPage();
   }
 
@@ -144,7 +146,7 @@ export function createImageLayers({ onUnplayable }) {
     }
   }
 
-  function createLayer() {
+  function createLayer(area) {
     const element = document.createElement('div');
     element.style.cssText = 'position:fixed;pointer-events:none;overflow:hidden;display:none;';
     const image = document.createElement('img');
@@ -153,7 +155,7 @@ export function createImageLayers({ onUnplayable }) {
     for (const media of [image, canvas]) media.style.cssText = 'display:none;width:100%;height:100%;';
     element.append(image, canvas);
     container.append(element);
-    return { element, image, canvas, video: null, files: [], current: '', index: 0, rotate: false, interval: 0, timer: null, removed: false };
+    return { area, element, image, canvas, video: null, files: [], current: '', index: 0, rotate: false, interval: 0, timer: null, removed: false };
   }
 
   function removeLayer(area, layer) {
@@ -177,7 +179,7 @@ export function createImageLayers({ onUnplayable }) {
         continue;
       }
       if (!layer) {
-        layer = createLayer();
+        layer = createLayer(area);
         layers.set(area, layer);
       }
       const filesChanged = JSON.stringify(wanted.files) !== JSON.stringify(layer.files);

@@ -24,6 +24,10 @@ let state = null;
 let failures = [];
 let sources = {};
 let unplayable = [];
+// The cached file each area shows in this window, from the page, e.g. { editor: '3f9c0a1be2d47781.jpg' }.
+// It differs from the area's current image while the area rotates.
+let showing = {};
+const sameImage = (left, right) => left?.url === right?.url && left?.saved === right?.saved;
 const UNPLAYABLE_MESSAGE = 'this browser can\'t play this video. Use an H.264 MP4 or a WebM.';
 const allFailures = () => [...failures, ...unplayable.filter((file) => sources[file]).map((file) => ({ image: sources[file], message: UNPLAYABLE_MESSAGE }))];
 // The area being edited, remembered across reloads of the pane.
@@ -117,15 +121,17 @@ function iconButton(icon, label, onClick) {
 }
 
 // A list row: the image's name, and its save and remove buttons on hover. Clicking a row shows that
-// image; the area's current image is marked as selected.
-function imageRow(image, index, rowFailures, current) {
-  const failure = rowFailures.find((entry) => entry.image.url === image.url && entry.image.saved === image.saved);
+// image; the row the page is showing is marked as selected.
+function imageRow(image, index, rowFailures, selected, current) {
+  const failure = rowFailures.find((entry) => sameImage(entry.image, image));
   const row = document.createElement('li');
   row.tabIndex = 0;
   row.setAttribute('role', 'option');
-  row.setAttribute('aria-selected', String(index === current));
-  row.addEventListener('click', () => { if (index !== current) change('current', { index }); });
-  row.addEventListener('keydown', (event) => { if (event.key === 'Enter' && event.target === row && index !== current) change('current', { index }); });
+  row.setAttribute('aria-selected', String(index === selected));
+  // Picking the row on screen still makes it current, so rotation goes on from it.
+  const pick = () => { if (index !== selected || index !== current) change('current', { index }); };
+  row.addEventListener('click', pick);
+  row.addEventListener('keydown', (event) => { if (event.key === 'Enter' && event.target === row) pick(); });
   const name = document.createElement('span');
   name.className = failure ? 'name failed' : 'name';
   name.textContent = imageLabel(image);
@@ -150,13 +156,15 @@ function render() {
     element('url').value = '';
   }
   const rowFailures = allFailures();
-  const key = JSON.stringify([area, group.images, group.current, rowFailures]);
+  const shownIndex = group.images.findIndex((image) => sameImage(image, sources[showing[area]]));
+  const selected = shownIndex >= 0 ? shownIndex : group.current;
+  const key = JSON.stringify([area, group.images, group.current, selected, rowFailures]);
   if (key !== renderedList) {
     renderedList = key;
     const empty = document.createElement('li');
     empty.className = 'empty';
     empty.textContent = 'No images in this area';
-    element('image-list').replaceChildren(...(group.images.length ? group.images.map((image, index) => imageRow(image, index, rowFailures, group.current)) : [empty]));
+    element('image-list').replaceChildren(...(group.images.length ? group.images.map((image, index) => imageRow(image, index, rowFailures, selected, group.current)) : [empty]));
   }
   setIfChanged(element('fit'), 'value', group.fit);
   setIfChanged(element('rotate'), 'checked', group.rotate);
@@ -167,11 +175,14 @@ function render() {
 
 window.addEventListener('message', (event) => {
   const message = event.data;
-  // The page reports the video files this browser can't play.
+  // The page reports the video files this browser can't play, and the file each area shows.
   if (event.source === window.top && message?.source === PAGE_SOURCE) {
     unplayable = Array.isArray(message.unplayable) ? message.unplayable : [];
+    showing = message.showing && typeof message.showing === 'object' ? message.showing : {};
     const names = unplayable.filter((file) => sources[file]).map((file) => imageLabel(sources[file]));
-    if (names.length) showStatus(`Can't play ${names.join(', ')} in this browser. Use an H.264 MP4 or a WebM.`, true);
+    // The page reports again on each rotation; the status only changes with the list.
+    const text = names.length ? `Can't play ${names.join(', ')} in this browser. Use an H.264 MP4 or a WebM.` : '';
+    if (text && text !== element('status').textContent) showStatus(text, true);
     render();
     return;
   }
