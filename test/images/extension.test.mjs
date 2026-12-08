@@ -83,7 +83,7 @@ test('the 0.7.0 preview setting is imported at activation and shown', async () =
   state.config['backgroundVideo.images'] = { sidebar: { urls: [`${origin}/art/sunset.png`], rotate: true, interval: 60 } };
   const pane = await activateWithPane();
   const { layers } = await eventually(() => pane.posted.find((message) => message.layers?.areas.sidebar));
-  assert.deepEqual({ ...layers.areas.sidebar, files: [] }, { files: [], opacity: 0.4, fit: 'cover', rotate: true, interval: 60 });
+  assert.deepEqual({ ...layers.areas.sidebar, files: [], current: layers.areas.sidebar.files[0] === layers.areas.sidebar.current }, { files: [], current: true, opacity: 0.4, fit: 'cover', rotate: true, interval: 60 });
   assert.ok(fs.existsSync(path.join(cacheDir(), layers.areas.sidebar.files[0])));
   assert.deepEqual(state.executed.find((args) => args[0] === 'setContext'), ['setContext', 'backgroundImages.enabled', true]);
 });
@@ -146,4 +146,28 @@ test('See-through UI is one switch for every area, which Background Video can se
   assert.equal(storedState().seeThrough, true);
   await state.registered['backgroundImages.setSeeThrough'](false);
   assert.equal(storedState().seeThrough, false);
+});
+
+test('Show images can be toggled, set and read by Background Video', async () => {
+  await activateWithPane();
+  await state.registered['backgroundImages.toggle']();
+  assert.equal(storedState().enabled, false);
+  assert.equal(await state.registered['backgroundImages.isEnabled'](), false);
+  await state.registered['backgroundImages.setEnabled'](true);
+  assert.equal(await state.registered['backgroundImages.isEnabled'](), true);
+});
+
+test('the pane picks the image an area shows, and removing one above it keeps it', async () => {
+  const pane = await activateWithPane();
+  for (const name of ['one.png', 'two.png', 'three.png']) await pane.send({ type: 'upload', area: 'editor', name, bytes: new Uint8Array(PNG) });
+  assert.equal(storedState().areas.editor.current, 0);
+  await pane.send({ type: 'change', action: 'current', area: 'editor', index: 2 });
+  const { layers, sources } = pane.lastState();
+  assert.equal(sources[layers.areas.editor.current].saved, 'three.png');
+  await pane.send({ type: 'change', action: 'remove', area: 'editor', index: 0 });
+  assert.equal(storedState().areas.editor.current, 1);
+  assert.equal(storedState().areas.editor.images[1].saved, 'three.png');
+  // Removing the current image falls back to a valid one.
+  await pane.send({ type: 'change', action: 'remove', area: 'editor', index: 1 });
+  assert.equal(storedState().areas.editor.current, 0);
 });

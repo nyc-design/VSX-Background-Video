@@ -10,6 +10,9 @@
   border-radius: 3px;
 }
 .image-list li:hover { background: var(--vscode-list-hoverBackground); }
+.image-list li[role="option"] { cursor: pointer; }
+.image-list li:focus { outline: 1px solid var(--vscode-list-focusOutline); outline-offset: -1px; }
+.image-list li[aria-selected="true"] { background: var(--vscode-list-inactiveSelectionBackground); color: var(--vscode-list-inactiveSelectionForeground); }
 .image-list .name { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .image-list .failed { color: var(--vscode-errorForeground); }
 .image-list .actions { visibility: hidden; }

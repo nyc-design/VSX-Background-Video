@@ -95,7 +95,8 @@ class ImageCache {
 
   // Makes the cache match the state: fetches what the areas need, removes the rest and writes
   // layers.json. Returns the page's layers, e.g.
-  // { seeThrough: true, areas: { editor: { files: ['3f9c0a1be2d47781.jpg'], opacity: 0.4, fit: 'cover', rotate: false, interval: 300 } } },
+  // { seeThrough: true, areas: { editor: { files: ['3f9c0a1be2d47781.jpg'], current: '3f9c0a1be2d47781.jpg', opacity: 0.4, fit: 'cover', rotate: false, interval: 300 } } },
+  // where current is the file of the area's current image, or its first file if that one failed,
   // what failed, e.g. [{ image: { url }, message: 'the server answered 404 Not Found' }], and which
   // image each file came from, e.g. { '3f9c0a1be2d47781.jpg': { url } }, so the pane can name a file
   // the page couldn't play.
@@ -109,17 +110,19 @@ class ImageCache {
       const used = new Set();
       for (const [area, group] of Object.entries(state.areas)) {
         const files = [];
-        for (const image of group.images) {
+        let current;
+        for (const [index, image] of group.images.entries()) {
           try {
             const name = await this.ensure(image, cached);
             files.push(name);
             sources[name] = image;
+            if (index === group.current) current = name;
           } catch (error) {
             failures.push({ image, message: error.message });
           }
         }
         for (const name of files) used.add(name);
-        if (files.length) areas[area] = { files, opacity: group.opacity, fit: group.fit, rotate: group.rotate, interval: group.interval };
+        if (files.length) areas[area] = { files, current: current ?? files[0], opacity: group.opacity, fit: group.fit, rotate: group.rotate, interval: group.interval };
       }
       for (const name of cached.values()) {
         if (!used.has(name)) fs.rmSync(path.join(this.directory(), name), { force: true });

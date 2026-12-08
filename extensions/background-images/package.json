@@ -121,6 +121,14 @@
         {
           "command": "backgroundImages.setSeeThrough",
           "when": "false"
+        },
+        {
+          "command": "backgroundImages.setEnabled",
+          "when": "false"
+        },
+        {
+          "command": "backgroundImages.isEnabled",
+          "when": "false"
         }
       ]
     },
@@ -173,9 +181,29 @@
         "command": "backgroundImages.setSeeThrough",
         "title": "Set See-through UI",
         "category": "Background Images"
+      },
+      {
+        "command": "backgroundImages.toggle",
+        "title": "Show or Hide Images",
+        "category": "Background Images"
+      },
+      {
+        "command": "backgroundImages.setEnabled",
+        "title": "Set Show Images",
+        "category": "Background Images"
+      },
+      {
+        "command": "backgroundImages.isEnabled",
+        "title": "Are Images Shown",
+        "category": "Background Images"
       }
     ],
     "keybindings": [
+      {
+        "command": "backgroundImages.toggle",
+        "key": "ctrl+alt+h",
+        "when": "!backgroundVideo.active"
+      },
       {
         "command": "backgroundImages.toggleSeeThrough",
         "key": "ctrl+alt+s",

@@ -22,7 +22,8 @@ function normalizeImage(image) {
 const asOpacity = (value) => (value !== null && value !== '' && Number(value) >= 0 && Number(value) <= 1 ? Number(value) : undefined);
 
 // state.json with every field filled in, e.g.
-// { enabled: true, seeThrough: true, areas: { editor: { images: [{ url }], opacity: 0.4, fit: 'cover', rotate: false, interval: 300 }, ... } }
+// { enabled: true, seeThrough: true, areas: { editor: { images: [{ url }], current: 0, opacity: 0.4, fit: 'cover', rotate: false, interval: 300 }, ... } }
+// current is the image the area shows, and the one rotation starts from.
 // Before opacity was per area, one opacity applied to every area, so it is each area's starting value.
 function normalizeState(value) {
   const sharedOpacity = asOpacity(value?.opacity) ?? DEFAULT_OPACITY;
@@ -32,8 +33,11 @@ function normalizeState(value) {
     areas: Object.fromEntries(Object.keys(AREAS).map((area) => {
       const group = value?.areas?.[area] ?? {};
       const interval = Number(group.interval);
+      const images = (Array.isArray(group.images) ? group.images : []).map(normalizeImage).filter(Boolean);
+      const current = Math.trunc(Number(group.current));
       return [area, {
-        images: (Array.isArray(group.images) ? group.images : []).map(normalizeImage).filter(Boolean),
+        images,
+        current: current > 0 && current < images.length ? current : 0,
         opacity: asOpacity(group.opacity) ?? sharedOpacity,
         fit: Object.hasOwn(FITS, group.fit) ? group.fit : 'cover',
         rotate: Boolean(group.rotate),

@@ -156,6 +156,11 @@
         "command": "backgroundVideo.toggleSeeThrough",
         "title": "Toggle See-through UI",
         "category": "Background Video"
+      },
+      {
+        "command": "backgroundVideo.toggleShow",
+        "title": "Show or Hide Pictures",
+        "category": "Background Video"
       }
     ],
     "configuration": {
@@ -203,6 +208,11 @@
           "minimum": 0,
           "maximum": 1,
           "description": "Opacity of the video. With See-through UI on, it is behind the UI and this is its brightness; otherwise it is drawn over the UI, so keep it low enough to read code."
+        },
+        "backgroundVideo.show": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Show the video's picture. Off hides it and keeps the sound playing. `Ctrl+Alt+H` switches it, and Background Images' Show images with it."
         },
         "backgroundVideo.seeThrough": {
           "type": "boolean",
@@ -267,6 +277,10 @@
       {
         "command": "backgroundVideo.toggleSeeThrough",
         "key": "ctrl+alt+s"
+      },
+      {
+        "command": "backgroundVideo.toggleShow",
+        "key": "ctrl+alt+h"
       }
     ]
   },

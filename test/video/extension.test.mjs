@@ -221,3 +221,33 @@ test('Toggle See-through UI switches the setting and sets Background Images to m
   assert.equal(state.config['backgroundVideo.seeThrough'], true);
   assert.deepEqual(state.executed.at(-1), ['backgroundImages.setSeeThrough', true]);
 });
+
+test('Show or Hide Pictures hides the video and the images while either shows, and otherwise shows both', async () => {
+  build({ 'player.js': 'one' });
+  fs.mkdirSync(path.join(extensionPath, 'media'), { recursive: true });
+  fs.copyFileSync(path.join(repoRoot, 'media', 'pane.html'), path.join(extensionPath, 'media', 'pane.html'));
+  extension.activate(fakeContext());
+  const view = fakeView();
+  state.webviewProviders['backgroundVideo.pane'].resolveWebviewView(view);
+  await view.receive({ type: 'ready' });
+  const toggle = state.registered['backgroundVideo.toggleShow'];
+
+  // Images showing, no video open: hide both.
+  state.commandResults['backgroundImages.isEnabled'] = true;
+  await toggle();
+  assert.equal(state.config['backgroundVideo.show'], false);
+  assert.deepEqual(state.executed.at(-1), ['backgroundImages.setEnabled', false]);
+  // Nothing showing: show both.
+  state.commandResults['backgroundImages.isEnabled'] = false;
+  await toggle();
+  assert.equal(state.config['backgroundVideo.show'], true);
+  assert.deepEqual(state.executed.at(-1), ['backgroundImages.setEnabled', true]);
+  // Images turned off in their own pane, but a video plays: hide.
+  await view.receive({ type: 'status', url: 'https://example.com/film.mkv', paused: false });
+  await toggle();
+  assert.equal(state.config['backgroundVideo.show'], false);
+  // With the video hidden and images off, the next press shows both.
+  await toggle();
+  assert.equal(state.config['backgroundVideo.show'], true);
+  assert.deepEqual(state.executed.at(-1), ['backgroundImages.setEnabled', true]);
+});

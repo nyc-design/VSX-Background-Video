@@ -7,12 +7,12 @@
 // A video file plays muted and looping in a <video> that is never added to the page, and each new frame
 // is drawn into the layer's canvas. In Safari's native fullscreen a playing <video> on the page makes
 // macOS pace the whole window to the film, so scrolling stutters; a canvas doesn't (see Background
-// Video's README). Videos pause while the tab is hidden or Ctrl+Alt+H hides the pictures.
+// Video's README). Videos pause while the tab is hidden.
 //
 // Nothing here runs while no area rotates or plays a video. A rotating area has one timer, which stops
 // while the tab is hidden; a playing video draws once per video frame.
 import { AREAS, isVideoFile } from './common.js';
-import { HIDDEN_EVENT, Z_INDEX, markLayer } from '../../../shared/page/stage.js';
+import { Z_INDEX } from '../../../shared/page/stage.js';
 import { areaRect, createAreaWatcher } from '../../../shared/page/areas.js';
 
 const IMAGE_BASE = new URL('../background-images-cache/', import.meta.url);
@@ -20,15 +20,13 @@ const IMAGE_BASE = new URL('../background-images-cache/', import.meta.url);
 export const LAYERS_URL = new URL('layers.json', IMAGE_BASE);
 
 // onUnplayable(file) is called with a video file this browser can't play.
-// stageHidden() is whether Ctrl+Alt+H hides the pictures.
-export function createImageLayers({ onUnplayable, stageHidden }) {
+export function createImageLayers({ onUnplayable }) {
   // Holds the layers without boxing them: display:contents makes no box and no stacking context,
   // so each layer's z-index places it among the page's own layers.
-  // Ctrl+Alt+H hides the container, and with it every layer (see stage.js).
-  const container = markLayer(document.createElement('div'));
+  const container = document.createElement('div');
   container.style.display = 'contents';
   document.body.append(container);
-  // Each area with images, e.g. 'editor' → { element, image, canvas, video, files, index, rotate, interval, timer, removed }.
+  // Each area with images, e.g. 'editor' → { element, image, canvas, video, files, current, index, rotate, interval, timer, removed }.
   const layers = new Map();
   let pageListeners = null;
 
@@ -41,7 +39,7 @@ export function createImageLayers({ onUnplayable, stageHidden }) {
   }
   const watchAreas = createAreaWatcher(layout);
 
-  const shouldPlay = () => !document.hidden && !stageHidden();
+  const shouldPlay = () => !document.hidden;
   function playOrPause(layer) {
     if (!layer.video) return;
     if (shouldPlay()) layer.video.play().catch(() => {});
@@ -67,6 +65,11 @@ export function createImageLayers({ onUnplayable, stageHidden }) {
     video.requestVideoFrameCallback(draw);
   }
 
+  // Safari plays a video only from a server that answers range requests. code-server serves the page
+  // from /stable-<commit>/static/out/, which doesn't, and the same files from /_static/lib/vscode/out/,
+  // which does (express.static). Other editors keep the first URL, which Chromium plays.
+  const rangedUrl = (url) => url.replace(/\/stable-[^/]+\/static\/out\//, '/_static/lib/vscode/out/');
+
   // Loads a video and resolves once its first frame has decoded, or with null if it can't play.
   function loadVideo(url) {
     const video = document.createElement('video');
@@ -74,7 +77,7 @@ export function createImageLayers({ onUnplayable, stageHidden }) {
     return new Promise((resolve) => {
       video.addEventListener('loadeddata', () => resolve(video), { once: true });
       video.addEventListener('error', () => resolve(null), { once: true });
-      video.src = url;
+      video.src = rangedUrl(url);
     });
   }
 
@@ -123,7 +126,7 @@ export function createImageLayers({ onUnplayable, stageHidden }) {
     }, layer.interval * 1000);
   }
 
-  // The tab's visibility and Ctrl+Alt+H matter only while some area rotates or plays a video.
+  // The tab's visibility matters only while some area rotates or plays a video.
   function watchPage() {
     const active = [...layers.values()].some((layer) => layer.video || (layer.rotate && layer.files.length > 1));
     if (active && !pageListeners) {
@@ -135,7 +138,6 @@ export function createImageLayers({ onUnplayable, stageHidden }) {
         }
       };
       document.addEventListener('visibilitychange', update, { signal: pageListeners.signal });
-      window.addEventListener(HIDDEN_EVENT, update, { signal: pageListeners.signal });
     } else if (!active && pageListeners) {
       pageListeners.abort();
       pageListeners = null;
@@ -151,7 +153,7 @@ export function createImageLayers({ onUnplayable, stageHidden }) {
     for (const media of [image, canvas]) media.style.cssText = 'display:none;width:100%;height:100%;';
     element.append(image, canvas);
     container.append(element);
-    return { element, image, canvas, video: null, files: [], index: 0, rotate: false, interval: 0, timer: null, removed: false };
+    return { element, image, canvas, video: null, files: [], current: '', index: 0, rotate: false, interval: 0, timer: null, removed: false };
   }
 
   function removeLayer(area, layer) {
@@ -163,7 +165,8 @@ export function createImageLayers({ onUnplayable, stageHidden }) {
   }
 
   // Applies the extension's layers, e.g. { seeThrough: true, areas: { editor: { files: ['3f9c0a1be2d47781.jpg'],
-  // opacity: 0.4, fit: 'cover', rotate: false, interval: 300 } } }. Returns the areas that have images.
+  // current: '3f9c0a1be2d47781.jpg', opacity: 0.4, fit: 'cover', rotate: false, interval: 300 } } }.
+  // Returns the areas that have images.
   function update(config) {
     const seeThrough = config?.seeThrough !== false;
     for (const area of Object.keys(AREAS)) {
@@ -178,17 +181,20 @@ export function createImageLayers({ onUnplayable, stageHidden }) {
         layers.set(area, layer);
       }
       const filesChanged = JSON.stringify(wanted.files) !== JSON.stringify(layer.files);
+      // A new current file (picked in the pane) is shown at once; otherwise the picture on screen
+      // stays if it is still in the list, so a rotating area doesn't jump back.
+      const currentChanged = (wanted.current ?? '') !== layer.current;
       const timingChanged = Boolean(wanted.rotate) !== layer.rotate || Number(wanted.interval) !== layer.interval;
-      if (filesChanged) {
-        // The picture on screen stays if it is still in the list.
-        const current = layer.files[layer.index];
+      if (filesChanged || currentChanged) {
+        const onScreen = layer.files[layer.index];
         layer.files = [...wanted.files];
-        layer.index = Math.max(0, layer.files.indexOf(current));
-        show(layer);
+        layer.current = wanted.current ?? '';
+        layer.index = Math.max(0, layer.files.indexOf(currentChanged ? layer.current : onScreen));
+        if (layer.files[layer.index] !== onScreen) show(layer);
       }
       layer.rotate = Boolean(wanted.rotate);
       layer.interval = Number(wanted.interval);
-      if (filesChanged || timingChanged) schedule(layer);
+      if (filesChanged || currentChanged || timingChanged) schedule(layer);
       const behindZ = area === 'fullscreen' ? Z_INDEX.fullscreenImage : Z_INDEX.partImage;
       Object.assign(layer.element.style, { zIndex: seeThrough ? behindZ : Z_INDEX.over, background: seeThrough ? '#000' : 'transparent' });
       const opacity = String(wanted.opacity ?? 0.4);

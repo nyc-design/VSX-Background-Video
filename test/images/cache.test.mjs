@@ -56,7 +56,7 @@ test('sync fetches each image once, writes the layers and removes files no area 
   assert.equal(layers.seeThrough, true);
   assert.equal(layers.areas.fullscreen.fit, 'contain');
   assert.equal(layers.areas.fullscreen.files[0], layers.areas.editor.files[0]);
-  assert.deepEqual({ ...layers.areas.editor, files: [] }, { files: [], opacity: 0.4, fit: 'cover', rotate: true, interval: 60 });
+  assert.deepEqual({ ...layers.areas.editor, files: [], current: layers.areas.editor.files.includes(layers.areas.editor.current) }, { files: [], current: true, opacity: 0.4, fit: 'cover', rotate: true, interval: 60 });
   assert.deepEqual(failures, [{ image: { url: `${origin}/missing.png` }, message: 'the server answered 404 Not Found' }]);
   assert.deepEqual(requests.sort(), ['/a.png', '/b.png', '/missing.png']);
   assert.deepEqual(readLayers(), layers);

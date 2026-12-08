@@ -10,13 +10,13 @@ Open **Background Images** in the activity bar. The **Images** pane has:
 - **Show images**, which turns images on or off in every window and workspace (also **Background Images: Show Images** and **Hide Images** in the Command Palette).
 - **See-through UI**, which works like Background Video's: on, the pictures sit behind a transparent UI; off, they're drawn over the UI at the area's opacity.
 - **Area**, which picks the area the controls below edit. Each area keeps its own images, **Opacity**, **Fit** (Cover fills and crops, Contain shows the whole image) and rotation. With See-through on, opacity works as brightness, because each picture sits on black.
-- The area's list. Hover a row to **save** a URL image or **remove** it from the area.
+- The area's list. Click a row to show that image in the area; the highlighted row is the one showing, and rotation goes on from it. Hover a row to **save** a URL image or **remove** it from the area.
 - A URL field, and **Upload** for files on your computer. You can also drop files on the pane.
 - An area can hold a short video (MP4, M4V, MOV or WebM) instead of a picture. It loops, muted, as an animated background. A video the browser can't play is marked in the list; use an H.264 MP4 or a WebM. Safari plays HEVC, Chromium usually doesn't.
 - **Rotate**, which moves to the area's next image at the interval set by the slider (10 seconds to an hour).
 
 `Ctrl+Alt+S` turns See-through UI on or off, here and in Background Video together.
-`Ctrl+Alt+H` hides or shows every picture, including Background Video's, in every window of this browser. Unlike Show images, it is kept per browser rather than in the shared state, and it keeps working when a picture covers the whole editor.
+`Ctrl+Alt+H` switches Show images. With Background Video installed, it switches the video's Show video too: if either is showing, both are hidden, and otherwise both are shown. It's an editor keybinding, so it works while a picture covers the editor (the pictures don't take clicks or keys).
 
 The first time, the extension adds its script to the editor page and asks you to reload.
 
@@ -44,7 +44,8 @@ A URL with a user name or password is refused; upload that image instead.
 
 - The extension copies its page script (about 12 KB) into `out/vs/code/browser/workbench/background-images/` and adds a `<script>` tag to `workbench.html`, which the page's `script-src 'self'` CSP allows. An editor update restores `workbench.html`, and the next activation adds the tag again.
 - Each area with images gets one `<img>` layer behind the UI, on black. A full-window image sits under the part images, and Background Video's video sits above both.
-- A video plays in a muted, looping `<video>` that isn't in the page, and each new frame is drawn to a canvas in the layer (`requestVideoFrameCallback`). Background Video draws to a canvas for the same reason: in Safari's native fullscreen, a playing `<video>` on screen paces the whole window to the film. The video pauses while the tab is hidden or `Ctrl+Alt+H` hides the pictures.
+- A video plays in a muted, looping `<video>` that isn't in the page, and each new frame is drawn to a canvas in the layer (`requestVideoFrameCallback`). Background Video draws to a canvas for the same reason: in Safari's native fullscreen, a playing `<video>` on screen paces the whole window to the film. The video pauses while the tab is hidden.
+- Safari plays a video only from a server that answers range requests, and the editor's `/stable-<commit>/static/` route doesn't. code-server also serves its own files from `/_static/`, which does, so the page loads videos from there. In VS Code Web the video keeps the first URL, which Chromium plays and Safari doesn't.
 - The theme's backgrounds are made see-through where a picture is, with the same rules as Background Video's See-through UI (`shared/page/see-through.js`). Parts with no picture keep their theme color. The terminal draws its background into a canvas when GPU acceleration is on, which CSS can't clear, so both extensions set a transparent `terminal.background` for the current theme in `workbench.colorCustomizations`. A value you set yourself is kept, and **Remove from Editor** takes it out again.
 - A window hears of a change three ways: its own pane passes the new layers on at once, a page that hears of one tells the browser's other windows through `localStorage`, and a page reads `layers.json` again when its tab or window comes back (at most every 2 seconds). That last one covers a change made in another browser or workspace.
 - With no rotating area, the page sets no timers. A rotating area has one timer, which stops while the tab is hidden.

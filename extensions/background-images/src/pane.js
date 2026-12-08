@@ -108,14 +108,24 @@ function iconButton(icon, label, onClick) {
   const button = document.createElement('vscode-toolbar-button');
   button.icon = icon;
   button.label = button.title = label;
-  button.addEventListener('click', onClick);
+  button.addEventListener('click', (event) => {
+    // A button inside a row doesn't also pick that row.
+    event.stopPropagation();
+    onClick();
+  });
   return button;
 }
 
-// A list row: the image's name, and its save and remove buttons on hover.
-function imageRow(image, index, rowFailures) {
+// A list row: the image's name, and its save and remove buttons on hover. Clicking a row shows that
+// image; the area's current image is marked as selected.
+function imageRow(image, index, rowFailures, current) {
   const failure = rowFailures.find((entry) => entry.image.url === image.url && entry.image.saved === image.saved);
   const row = document.createElement('li');
+  row.tabIndex = 0;
+  row.setAttribute('role', 'option');
+  row.setAttribute('aria-selected', String(index === current));
+  row.addEventListener('click', () => { if (index !== current) change('current', { index }); });
+  row.addEventListener('keydown', (event) => { if (event.key === 'Enter' && event.target === row && index !== current) change('current', { index }); });
   const name = document.createElement('span');
   name.className = failure ? 'name failed' : 'name';
   name.textContent = imageLabel(image);
@@ -140,13 +150,13 @@ function render() {
     element('url').value = '';
   }
   const rowFailures = allFailures();
-  const key = JSON.stringify([area, group.images, rowFailures]);
+  const key = JSON.stringify([area, group.images, group.current, rowFailures]);
   if (key !== renderedList) {
     renderedList = key;
     const empty = document.createElement('li');
     empty.className = 'empty';
     empty.textContent = 'No images in this area';
-    element('image-list').replaceChildren(...(group.images.length ? group.images.map((image, index) => imageRow(image, index, rowFailures)) : [empty]));
+    element('image-list').replaceChildren(...(group.images.length ? group.images.map((image, index) => imageRow(image, index, rowFailures, group.current)) : [empty]));
   }
   setIfChanged(element('fit'), 'value', group.fit);
   setIfChanged(element('rotate'), 'checked', group.rotate);

@@ -11,7 +11,7 @@
 // With no video open, or a paused one, nothing here runs: no timer, no animation frame, no
 // observer, and the AudioContext (if any) is suspended. Only message and storage listeners wait.
 import { matchesShortcut, parseShortcut } from '../../../shared/page/shortcuts.js';
-import { Z_INDEX, joinStage, markLayer } from '../../../shared/page/stage.js';
+import { Z_INDEX, joinStage } from '../../../shared/page/stage.js';
 import { areaRect, createAreaWatcher } from '../../../shared/page/areas.js';
 import { isOwnPane } from '../../../shared/frames.js';
 import { DISPLAY_KEYS, PAGE_SOURCE, PANE_SOURCE, SKIP_BACK_SECONDS, SKIP_FORWARD_SECONDS, formatTime, withoutCredentials } from './common.js';
@@ -81,7 +81,16 @@ subtitleBox.style.cssText = 'position:fixed;pointer-events:none;z-index:99999;di
 const statsBox = document.createElement('div');
 statsBox.style.cssText = 'position:fixed;pointer-events:none;z-index:99999;display:none;padding:6px 8px;border-radius:4px;white-space:pre;'
   + 'font:11px ui-monospace,monospace;color:#fff;background:rgba(0,0,0,.7);';
-// Ctrl+Alt+H hides them all (see stage.js).
+// With backgroundVideo.show off (Ctrl+Alt+H), one rule hides every element marked here; the sound keeps playing.
+const HIDDEN_CLASS = 'background-video-hidden';
+const LAYER_ATTRIBUTE = 'data-background-video-layer';
+const hiddenStyle = document.createElement('style');
+hiddenStyle.textContent = `html.${HIDDEN_CLASS} [${LAYER_ATTRIBUTE}] { display: none !important; }`;
+document.head.append(hiddenStyle);
+function markLayer(element) {
+  element.setAttribute(LAYER_ATTRIBUTE, '');
+  return element;
+}
 for (const element of [videoBacking, canvas, label, subtitleBox, statsBox]) markLayer(element);
 document.body.append(videoBacking, canvas, label, subtitleBox, statsBox);
 const stage = joinStage('video');
@@ -89,7 +98,7 @@ const stage = joinStage('video');
 // How the page shows the video: the shared backgroundVideo.* settings, which the pane passes on.
 // The last ones seen are kept in localStorage, so a reload looks right before the pane has loaded.
 const DISPLAY_STORAGE_KEY = 'background-video:display';
-const view = { opacity: 0.4, volume: 1, fit: 'cover', area: 'fullscreen', seeThrough: true, subtitleLayer: 'video' };
+const view = { show: true, opacity: 0.4, volume: 1, fit: 'cover', area: 'fullscreen', seeThrough: true, subtitleLayer: 'video' };
 let shortcuts = { togglePlay: 'Ctrl+Alt+P', skipForward: 'Ctrl+Alt+.', skipBack: 'Ctrl+Alt+,' };
 try {
   const cached = JSON.parse(localStorage.getItem(DISPLAY_STORAGE_KEY) ?? '{}');
@@ -177,14 +186,17 @@ function syncPlayback() {
 // "over" draws the pictures above the UI at partial opacity, which works with any theme.
 // See-through draws them under the UI, and makes the theme's backgrounds transparent (see-through.js).
 function applyView() {
-  const behind = view.seeThrough && Boolean(player);
+  const shown = view.show !== false && Boolean(player);
+  const behind = view.seeThrough && shown;
+  document.documentElement.classList.toggle(HIDDEN_CLASS, view.show === false);
   for (const surface of surfaces()) {
     surface.style.opacity = String(view.opacity);
     surface.style.objectFit = view.fit;
     surface.style.zIndex = view.seeThrough ? Z_INDEX.video : Z_INDEX.over;
   }
   videoBacking.style.display = behind ? 'block' : 'none';
-  stage.update({ behind, covered: player ? new Set([view.area]) : new Set() });
+  // A hidden video covers nothing, so the theme and any background image show in its area.
+  stage.update({ behind, covered: shown ? new Set([view.area]) : new Set() });
   watchVideoArea(player ? new Set([view.area]) : new Set());
   // "video" paints subtitles in the video's layer at its opacity; "top" keeps them solid above the code.
   const withVideo = view.subtitleLayer === 'video';

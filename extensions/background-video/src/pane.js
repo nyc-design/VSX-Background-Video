@@ -114,6 +114,10 @@ element('see-through').addEventListener('change', (event) => {
   toPage('seeThrough', event.target.checked);
   toExtension({ type: 'setting', key: 'seeThrough', value: event.target.checked });
 });
+element('show').addEventListener('change', (event) => {
+  toPage('show', event.target.checked);
+  toExtension({ type: 'setting', key: 'show', value: event.target.checked });
+});
 
 const openTypedUrl = () => {
   const url = element('url').value.trim();
@@ -163,6 +167,7 @@ function renderDisplay(display) {
   }
   for (const key of ['fit', 'area', 'subtitleLayer']) setIfChanged(element(key), 'value', display[key]);
   setIfChanged(element('see-through'), 'checked', Boolean(display.seeThrough));
+  setIfChanged(element('show'), 'checked', display.show !== false);
 }
 
 // The first settings go to the page in full. Later ones only pass on what changed: VS Code

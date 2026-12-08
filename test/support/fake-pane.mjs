@@ -51,6 +51,10 @@ class FakeElement {
   replaceChildren(...children) {
     this.children = children;
   }
+
+  setAttribute(name, value) {
+    (this.attributes ??= {})[name] = String(value);
+  }
 }
 
 // Loads a bundled pane script and returns handles for talking to it as the page, the extension and

@@ -142,6 +142,8 @@ function activate(context) {
   const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   statusBar.command = 'backgroundVideo.togglePlay';
   context.subscriptions.push(statusBar);
+  // Whether this window's page has a video open, from the status the pane passes on.
+  let videoOpen = false;
 
   // Opening a video after Remove Player from Editor puts the player back.
   async function restorePlayer() {
@@ -159,6 +161,7 @@ function activate(context) {
     },
     // The pane passes on this window's player status, e.g. { url, paused }.
     showStatus(status) {
+      videoOpen = Boolean(status.url);
       if (!status.url) return statusBar.hide();
       statusBar.text = status.paused ? '$(device-camera-video) $(play)' : '$(device-camera-video) $(debug-pause)';
       statusBar.tooltip = `${status.paused ? 'Play' : 'Pause'} background video\n${withoutCredentials(status.url)}`;
@@ -185,14 +188,25 @@ function activate(context) {
   register('backgroundVideo.skipForward', () => pane.relay('skip', SKIP_FORWARD_SECONDS));
   register('backgroundVideo.skipBack', () => pane.relay('skip', -SKIP_BACK_SECONDS));
   register('backgroundVideo.nextAudioTrack', () => pane.relay('nextAudioTrack'));
+  // The pane passes the new setting to this window's page, so it must be loaded.
+  const ensurePane = async () => { if (!pane.isReady()) await vscode.commands.executeCommand('backgroundVideo.pane.focus'); };
   // Ctrl+Alt+S. Background Images keeps its own See-through UI, which this sets to match, so one key
   // switches both. Its own Ctrl+Alt+S binding steps aside while backgroundVideo.active is set.
   register('backgroundVideo.toggleSeeThrough', async () => {
     const value = !settings().get('seeThrough', true);
     await settings().update('seeThrough', value, vscode.ConfigurationTarget.Global);
-    // The pane passes the new setting to this window's page, so it must be loaded.
-    if (!pane.isReady()) await vscode.commands.executeCommand('backgroundVideo.pane.focus');
+    await ensurePane();
     await vscode.commands.executeCommand('backgroundImages.setSeeThrough', value).then(undefined, () => {});
+  });
+  // Ctrl+Alt+H, the same way with Show video and Background Images' Show images. If any picture is
+  // showing, both are hidden; otherwise both are shown. So the key always changes what's on screen,
+  // even after Show images was turned off in its own pane.
+  register('backgroundVideo.toggleShow', async () => {
+    const imagesShown = await vscode.commands.executeCommand('backgroundImages.isEnabled').then((shown) => shown === true, () => false);
+    const value = !((videoOpen && settings().get('show', true)) || imagesShown);
+    await settings().update('show', value, vscode.ConfigurationTarget.Global);
+    await ensurePane();
+    await vscode.commands.executeCommand('backgroundImages.setEnabled', value).then(undefined, () => {});
   });
   register('backgroundVideo.seek', async () => {
     const text = await vscode.window.showInputBox({

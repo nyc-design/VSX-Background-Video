@@ -28,7 +28,6 @@ const images = createImageLayers({
     unplayable.add(file);
     reportUnplayable();
   },
-  stageHidden: stage.hidden,
 });
 let current = '';
 

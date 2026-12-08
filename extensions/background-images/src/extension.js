@@ -128,7 +128,12 @@ function activate(context) {
     if (action === 'save') return saveImage(area, Number(index));
     return change((next) => {
       const group = next.areas[area];
-      if (action === 'remove') group.images.splice(Number(index), 1);
+      if (action === 'remove') {
+        group.images.splice(Number(index), 1);
+        // Removing an image above the current one keeps the current one.
+        if (Number(index) < group.current) group.current -= 1;
+      }
+      if (action === 'current') group.current = Number(index);
       if (action === 'opacity') group.opacity = Number(value);
       if (action === 'fit' && Object.hasOwn(FITS, value)) group.fit = value;
       if (action === 'rotate') group.rotate = Boolean(value);
@@ -162,6 +167,11 @@ function activate(context) {
   const register = (id, handler) => context.subscriptions.push(vscode.commands.registerCommand(id, (...args) => reportErrors(() => handler(...args))));
   register('backgroundImages.show', () => change((next) => { next.enabled = true; }));
   register('backgroundImages.hide', () => change((next) => { next.enabled = false; }));
+  // Ctrl+Alt+H runs Background Video's Show or Hide Pictures when it is installed, which reads and
+  // sets this with isEnabled and setEnabled; otherwise it runs toggle here.
+  register('backgroundImages.toggle', () => change((next) => { next.enabled = !next.enabled; }));
+  register('backgroundImages.setEnabled', (value) => change((next) => { next.enabled = Boolean(value); }));
+  register('backgroundImages.isEnabled', () => store.read().enabled);
   // Ctrl+Alt+S runs Background Video's Toggle See-through UI when it is installed, which sets this
   // to match; otherwise it runs toggleSeeThrough here.
   register('backgroundImages.toggleSeeThrough', () => change((next) => { next.seeThrough = !next.seeThrough; }));
