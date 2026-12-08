@@ -9,11 +9,11 @@
 // With no video open, or a paused one, nothing here runs: no timer, no animation frame, no
 // observer, and the AudioContext (if any) is suspended. Only message and storage listeners wait.
 import { matchesShortcut, parseShortcut } from '../../../shared/page/shortcuts.js';
-import { REFRESH_IMAGES_EVENT, Z_INDEX, joinStage } from '../../../shared/page/stage.js';
+import { Z_INDEX } from '../../../shared/page/z-index.js';
+import { createSeeThrough } from '../../../shared/page/see-through.js';
 import { areaRect, createAreaWatcher } from '../../../shared/page/areas.js';
 import { isOwnPane } from '../../../shared/frames.js';
 import { DISPLAY_KEYS, PAGE_SOURCE, PANE_SOURCE, SKIP_BACK_SECONDS, SKIP_FORWARD_SECONDS, formatTime, withoutCredentials } from './common.js';
-import { DEFAULT_ENGINE, ENGINES } from './engines.js';
 
 const SAVE_POSITION_MS = 5000;
 const STATUS_MS = 500;
@@ -24,7 +24,8 @@ const EXTENSION_ID = __EXTENSION_ID__;
 
 const positionKey = (url) => `background-video:position:${withoutCredentials(url)}`;
 
-// The picture's element comes from the engine (see engines.js): a canvas, a <video>, or a container.
+// The picture's canvas comes from playback.js (player.surface), one per video: a canvas can be handed
+// to a Worker (transferControlToOffscreen) only once.
 // Behind the UI, a black backing under the picture hides any background image (Background Images) there;
 // with fit "contain" the bars beside the picture still show it (see layout).
 let surface = null;
@@ -61,12 +62,12 @@ function markLayer(element) {
 }
 for (const element of [videoBacking, label, subtitleBox, statsBox]) markLayer(element);
 document.body.append(videoBacking, label, subtitleBox, statsBox);
-const stage = joinStage('video');
+const seeThrough = createSeeThrough('video');
 
 // How the page shows the video: the shared backgroundVideo.* settings, which the pane passes on.
 // The last ones seen are kept in localStorage, so a reload looks right before the pane has loaded.
 const DISPLAY_STORAGE_KEY = 'background-video:display';
-const view = { show: true, opacity: 0.4, volume: 1, fit: 'cover', area: 'fullscreen', seeThrough: true, subtitleLayer: 'video', engine: DEFAULT_ENGINE };
+const view = { show: true, opacity: 0.4, volume: 1, fit: 'cover', area: 'fullscreen', seeThrough: true, subtitleLayer: 'video' };
 let shortcuts = { togglePlay: 'Ctrl+Alt+P', skipForward: 'Ctrl+Alt+.', skipBack: 'Ctrl+Alt+,' };
 try {
   const cached = JSON.parse(localStorage.getItem(DISPLAY_STORAGE_KEY) ?? '{}');
@@ -122,11 +123,7 @@ function audioOutput() {
     gainNode.gain.value = view.volume;
     gainNode.connect(audioContext.destination);
     const gestures = new AbortController();
-    const startFromGesture = () => {
-      if (!wantsPlayback()) return;
-      audioContext.resume();
-      player?.unlock();
-    };
+    const startFromGesture = () => { if (wantsPlayback()) audioContext.resume(); };
     window.addEventListener('pointerdown', startFromGesture, { capture: true, signal: gestures.signal });
     window.addEventListener('keydown', startFromGesture, { capture: true, signal: gestures.signal });
     audioContext.addEventListener('statechange', () => {
@@ -168,14 +165,13 @@ function applyView() {
   }
   videoBacking.style.display = behind ? 'block' : 'none';
   // A hidden video covers nothing, so the theme and any background image show in its area.
-  stage.update({ behind, covered: shown ? new Set([view.area]) : new Set() });
+  seeThrough.set(behind, new Set([view.area]));
   watchVideoArea(player ? new Set([view.area]) : new Set());
   // "video" paints subtitles in the video's layer at its opacity; "top" keeps them solid above the code.
   const withVideo = view.subtitleLayer === 'video';
   subtitleBox.style.zIndex = withVideo ? activeSurface().style.zIndex : Z_INDEX.top;
   subtitleBox.style.opacity = withVideo ? String(view.opacity) : '1';
   if (gainNode) gainNode.gain.value = view.volume;
-  player?.setVolume(view.volume);
   layout();
 }
 
@@ -192,19 +188,17 @@ const videoRect = () => areaRect(view.area) ?? areaRect('fullscreen');
 // Positions the picture over the editor part or the whole window, and the label in that area's corner.
 // Styles are only written when the area moved, so an unchanged layout costs no restyle.
 let laidOut = '';
-let laidOutWithSize = false;
 function layout() {
   const rect = videoRect();
   const size = player?.videoSize;
   const key = `${rect.left},${rect.top},${rect.width},${rect.height},${view.fit},${size?.width}x${size?.height}`;
   if (key === laidOut) return;
   laidOut = key;
-  laidOutWithSize = Boolean(size);
   player?.resize({ rect, fit: view.fit });
   const place = (element, { left, top, width, height }) => Object.assign(element.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
   for (const surface of surfaces()) place(surface, rect);
   // The backing covers only the picture, so with fit "contain" the bars beside it show the theme or
-  // a background image, as they do over the UI. Until the size is known it covers the whole area.
+  // a background image, as they do over the UI.
   const scale = size && view.fit === 'contain' ? Math.min(rect.width / size.width, rect.height / size.height) : 0;
   place(videoBacking, scale ? {
     left: rect.left + (rect.width - size.width * scale) / 2,
@@ -255,11 +249,7 @@ const savePosition = () => {
   if (player && session.url) localStorage.setItem(positionKey(session.url), String(player.time()));
 };
 // The pane's clock and the saved position follow the film while it plays.
-const runStatusClock = intervalWhile(STATUS_MS, () => {
-  // An engine may learn the picture's size only once it plays (e.g. a <video> after its metadata).
-  if (!laidOutWithSize) layout();
-  sendStatus();
-});
+const runStatusClock = intervalWhile(STATUS_MS, () => sendStatus());
 const runPositionSaver = intervalWhile(SAVE_POSITION_MS, savePosition);
 const runSubtitles = intervalWhile(SUBTITLE_MS, showSubtitles);
 const runStats = intervalWhile(STATS_MS, () => showStats());
@@ -292,7 +282,6 @@ function playbackChanged() {
     saveSession();
     syncPlayback();
   }
-  layout();
   updateTimers();
   sendStatus();
 }
@@ -336,8 +325,7 @@ async function open(url, authorization) {
   }
   try {
     loadSubtitles(url, authorization, current);
-    const engineName = ENGINES[view.engine] ? view.engine : DEFAULT_ENGINE;
-    const { createPlayer } = await ENGINES[engineName]();
+    const { createPlayer } = await import('./playback.js');
     signal.throwIfAborted();
     const created = await createPlayer({
       url,
@@ -435,7 +423,6 @@ function openUrl(url, authorization) {
 async function runCommand(type, value) {
   if (type === 'open') return openUrl(String(value?.url ?? ''), String(value?.authorization ?? ''));
   if (type === 'close') return openUrl('', '');
-  if (type === 'refreshImages') return void window.dispatchEvent(new Event(REFRESH_IMAGES_EVENT));
   if (!player) return;
   if (type === 'paused') setPaused(Boolean(value));
   if (type === 'togglePlay') setPaused(!session.paused);
@@ -463,7 +450,6 @@ function runShortcut(event) {
 const currentDisplay = () => ({ ...Object.fromEntries(DISPLAY_KEYS.map((key) => [key, view[key]])), shortcuts });
 const sameValue = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 function applyDisplay(display, save = true) {
-  const previousEngine = view.engine;
   let changed = false;
   for (const key of DISPLAY_KEYS) {
     if (display[key] !== undefined && display[key] !== view[key]) {
@@ -479,11 +465,6 @@ function applyDisplay(display, save = true) {
   if (!changed) return;
   if (save) localStorage.setItem(DISPLAY_STORAGE_KEY, JSON.stringify(currentDisplay()));
   applyView();
-  // A new engine reopens the current video at its saved position.
-  if (view.engine !== previousEngine && session.url) {
-    savePosition();
-    open(session.url, session.authorization);
-  }
   sendStatus();
 }
 window.addEventListener('storage', (event) => {

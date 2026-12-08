@@ -237,9 +237,6 @@ export async function createPlayer({ url, authorization, audio, area, signal, on
       send({ type: 'resize', area: areaOf(newArea) });
     },
     get audioIndex() { return audioIndex; },
-    // The page's audio output applies the volume and is resumed by the page's gesture.
-    setVolume() {},
-    unlock() {},
     get audioTrackLabels() { return audioTrackLabels; },
     setAudioTrack(index) {
       if (!audioTrackLabels.length) return 'No playable audio track';

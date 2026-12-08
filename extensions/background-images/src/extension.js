@@ -8,15 +8,11 @@ const { AREAS, FITS, imageLabel } = require('./common.js');
 const { Store } = require('./store.js');
 const { ImageCache, checkMedia, imageUrlProblem } = require('./cache.js');
 const { SavedImagesView } = require('./saved-view.js');
+const { PAGE_FOLDER, CACHE_FOLDER, pageOptions, cacheDirOf } = require('./page-script.js');
 
 const NAME = 'Background Images';
-// The page script's folder and the images' folder, both next to workbench.html.
-const PAGE_FOLDER = 'background-images';
-const CACHE_FOLDER = 'background-images-cache';
-const installOptions = (context) => ({ source: path.join(context.extensionPath, 'dist', 'page'), folder: PAGE_FOLDER, entry: 'page.js' });
-const cacheDir = () => path.join(workbench.workbenchDir(), CACHE_FOLDER);
-// Set by Remove from Editor, so activation doesn't put the page script back on the next start.
-const REMOVED_KEY = 'pageRemoved';
+const installOptions = (context) => pageOptions(context.extensionPath);
+const cacheDir = () => cacheDirOf(vscode.env.appRoot);
 const reportErrors = (action) => workbench.reportErrors(NAME, action);
 
 // A webview sends an upload's Uint8Array as a typed array, or as a plain object of its bytes on older editors.
@@ -32,6 +28,8 @@ async function pickArea(title) {
 
 function activate(context) {
   const store = new Store(context.globalStorageUri.fsPath);
+  // Set by Remove from Editor, so neither activation nor the workspace's start-up puts the page script back.
+  const removed = workbench.removedFlag(context, 'pageRemoved');
   const cache = new ImageCache(cacheDir, store);
   let state = store.read();
   // The last sync's result: the page's layers and the images that couldn't be fetched.
@@ -49,7 +47,7 @@ function activate(context) {
       state = store.read();
       vscode.commands.executeCommand('setContext', 'backgroundImages.enabled', state.enabled);
       savedView.refresh();
-      if (context.globalState.get(REMOVED_KEY)) return;
+      if (removed.get()) return;
       const result = await cache.sync(state);
       const known = new Set(synced.failures.map((failure) => JSON.stringify(failure.image)));
       const fresh = result.failures.filter((failure) => !known.has(JSON.stringify(failure.image)));
@@ -63,20 +61,19 @@ function activate(context) {
     return syncing;
   };
 
-  // Changing images after Remove from Editor puts the page script back. A change made from the Command
-  // Palette or the Saved Images view reaches this window's page through the pane, so the pane is opened
-  // if it hasn't loaded yet; once loaded it stays loaded while hidden. Background Video's shortcuts pass
-  // openPane false: its page tells this page to read layers.json instead (REFRESH_IMAGES_EVENT).
-  async function beforeChange({ openPane = true } = {}) {
-    if (context.globalState.get(REMOVED_KEY)) {
-      await context.globalState.update(REMOVED_KEY, false);
+  // Changing images after Remove from Editor puts the page script back. A change reaches this window's
+  // page through the pane, so the pane is opened if it hasn't loaded yet; once loaded it stays loaded
+  // while hidden.
+  async function beforeChange() {
+    if (removed.get()) {
+      removed.set(false);
       workbench.installAndOfferReload(NAME, installOptions(context));
       await terminalClear.keepTerminalClear();
     }
-    if (!view && openPane) await vscode.commands.executeCommand('backgroundImages.pane.focus');
+    if (!view) await vscode.commands.executeCommand('backgroundImages.pane.focus');
   }
-  async function change(update, options) {
-    await beforeChange(options);
+  async function change(update) {
+    await beforeChange();
     await store.update(update);
     await sync();
   }
@@ -168,15 +165,9 @@ function activate(context) {
   const register = (id, handler) => context.subscriptions.push(vscode.commands.registerCommand(id, (...args) => reportErrors(() => handler(...args))));
   register('backgroundImages.show', () => change((next) => { next.enabled = true; }));
   register('backgroundImages.hide', () => change((next) => { next.enabled = false; }));
-  // Ctrl+Alt+H runs Background Video's Show or Hide Pictures when it is installed, which reads and
-  // sets this with isEnabled and setEnabled; otherwise it runs toggle here.
+  // Ctrl+Alt+Shift+H and Ctrl+Alt+Shift+S; Background Video keeps Ctrl+Alt+H and Ctrl+Alt+S for its own.
   register('backgroundImages.toggle', () => change((next) => { next.enabled = !next.enabled; }));
-  register('backgroundImages.setEnabled', (value, options) => change((next) => { next.enabled = Boolean(value); }, options));
-  register('backgroundImages.isEnabled', () => store.read().enabled);
-  // Ctrl+Alt+S runs Background Video's Toggle See-through UI when it is installed, which sets this
-  // to match; otherwise it runs toggleSeeThrough here.
   register('backgroundImages.toggleSeeThrough', () => change((next) => { next.seeThrough = !next.seeThrough; }));
-  register('backgroundImages.setSeeThrough', (value, options) => change((next) => { next.seeThrough = Boolean(value); }, options));
   register('backgroundImages.addUrl', async () => {
     const url = await vscode.window.showInputBox({
       title: 'Add Background Image',
@@ -206,15 +197,15 @@ function activate(context) {
   });
   register('backgroundImages.uninstall', async () => {
     workbench.uninstallPageScript(PAGE_FOLDER, [PAGE_FOLDER, CACHE_FOLDER]);
-    await context.globalState.update(REMOVED_KEY, true);
+    removed.set(true);
     await terminalClear.releaseTerminalClear();
     const choice = await vscode.window.showInformationMessage(`${NAME} was removed from the editor. Reload to finish. Changing the images adds it back.`, 'Reload');
     if (choice) vscode.commands.executeCommand('workbench.action.reloadWindow');
   });
 
-  if (!context.globalState.get(REMOVED_KEY)) workbench.installAndOfferReload(NAME, installOptions(context));
-  context.subscriptions.push(terminalClear.watchTerminalClear(reportErrors, () => !context.globalState.get(REMOVED_KEY)));
-  Promise.resolve(store.importFrom(vscode.workspace.getConfiguration('backgroundVideo').get('images'))).finally(sync);
+  if (!removed.get()) workbench.installAndOfferReload(NAME, installOptions(context));
+  context.subscriptions.push(terminalClear.watchTerminalClear(reportErrors, () => !removed.get()));
+  sync();
 }
 
 module.exports = { activate, deactivate() {} };

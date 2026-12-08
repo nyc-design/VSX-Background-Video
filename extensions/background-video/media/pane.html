@@ -31,7 +31,7 @@
     <summary><span class="codicon codicon-chevron-right"></span>Display</summary>
     <div class="group">
       <vscode-checkbox id="show" label="Show video"></vscode-checkbox>
-      <div class="help">Ctrl+Alt+H hides or shows the video and Background Images together. The sound keeps playing.</div>
+      <div class="help">Ctrl+Alt+H hides or shows the video. The sound keeps playing.</div>
       <vscode-label for="opacity">Opacity <span id="opacity-value" class="value"></span></vscode-label>
       <input id="opacity" class="slider" type="range" min="0" max="1" step="0.01">
       <vscode-checkbox id="see-through" label="See-through UI"></vscode-checkbox>
@@ -74,18 +74,6 @@
     </div>
   </details>
 
-  <details class="section">
-    <summary><span class="codicon codicon-chevron-right"></span>Player</summary>
-    <div class="group">
-      <vscode-label for="engine">Engine</vscode-label>
-      <vscode-single-select id="engine">
-        <vscode-option value="libmedia">libmedia</vscode-option>
-        <vscode-option value="wasm-player">Wasm-Player</vscode-option>
-        <vscode-option value="worker">Built-in worker</vscode-option>
-      </vscode-single-select>
-      <div class="help">Changing the engine reopens the current video.</div>
-    </div>
-  </details>
 
   <script src="{{script}}"></script>
 </body>

@@ -2,7 +2,7 @@
   "name": "background-video",
   "displayName": "Background Video",
   "description": "Plays a video (including MKV) behind the editor in code-server and VS Code Web, with each window playing its own.",
-  "version": "0.9.1",
+  "version": "0.10.0",
   "icon": "media/logo.png",
   "publisher": "nyc-design",
   "license": "MIT",
@@ -23,6 +23,9 @@
     "onStartupFinished"
   ],
   "main": "./dist/extension.js",
+  "codeServer": {
+    "installPage": "./dist/install-page.js"
+  },
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": true
@@ -160,7 +163,7 @@
       },
       {
         "command": "backgroundVideo.toggleShow",
-        "title": "Show or Hide Pictures",
+        "title": "Show or Hide Video",
         "category": "Background Video"
       }
     ],
@@ -213,12 +216,12 @@
         "backgroundVideo.show": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Show the video's picture. Off hides it and keeps the sound playing. `Ctrl+Alt+H` switches it, and Background Images' Show images with it."
+          "markdownDescription": "Show the video's picture. Off hides it and keeps the sound playing. `Ctrl+Alt+H` switches it."
         },
         "backgroundVideo.seeThrough": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "While a video plays, draw it behind the UI and make the theme's background colors transparent (CSS in the page, plus a transparent terminal background for the current theme). Syntax colors stay the theme's. `Ctrl+Alt+S` switches it, and Background Images' with it."
+          "markdownDescription": "While a video plays, draw it behind the UI and make the theme's background colors transparent (CSS in the page, plus a transparent terminal background for the current theme). Syntax colors stay the theme's. `Ctrl+Alt+S` switches it."
         },
         "backgroundVideo.fit": {
           "type": "string",
@@ -241,21 +244,6 @@
           ],
           "default": "video",
           "description": "Where subtitles are drawn."
-        },
-        "backgroundVideo.engine": {
-          "type": "string",
-          "enum": [
-            "libmedia",
-            "wasm-player",
-            "worker"
-          ],
-          "enumDescriptions": [
-            "libmedia: Media Source Extensions with the browser's own <video>.",
-            "Wasm-Player: FFmpeg remux to Media Source Extensions with the browser's own <video>.",
-            "The extension's own WebCodecs player in a worker."
-          ],
-          "default": "worker",
-          "description": "The player engine. Changing it reopens the current video."
         },
         "backgroundVideo.webdavSources": {
           "type": "array",

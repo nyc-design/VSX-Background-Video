@@ -28,6 +28,7 @@ function fakeContext(globalState = new Map()) {
   return {
     extensionPath,
     extensionUri: extensionPath,
+    globalStorageUri: { fsPath: path.join(root, 'globalStorage') },
     subscriptions: [],
     secrets,
     globalState: {
@@ -201,10 +202,17 @@ test('Remove Player from Editor stays removed after a reload until a video is op
   await opened;
   assert.deepEqual(state.errors, []);
   assert.match(html(), /background-video-start/);
-  assert.equal(remembered.get('playerRemoved'), false);
+  assert.equal(fs.existsSync(path.join(root, 'globalStorage', 'page-removed')), false);
 });
 
-test('Toggle See-through UI switches the setting and sets Background Images to match', async () => {
+test('Remove Player from Editor set by an earlier version is kept, in the file install-page.js reads', () => {
+  build({ 'player.js': 'one' });
+  extension.activate(fakeContext(new Map([['playerRemoved', true]])));
+  assert.doesNotMatch(html(), /background-video-start/);
+  assert.ok(fs.existsSync(path.join(root, 'globalStorage', 'page-removed')));
+});
+
+test('Toggle See-through UI and Show or Hide Video switch only the video\'s settings', async () => {
   build({ 'player.js': 'one' });
   fs.mkdirSync(path.join(extensionPath, 'media'), { recursive: true });
   fs.copyFileSync(path.join(repoRoot, 'media', 'pane.html'), path.join(extensionPath, 'media', 'pane.html'));
@@ -212,45 +220,15 @@ test('Toggle See-through UI switches the setting and sets Background Images to m
   const view = fakeView();
   state.webviewProviders['backgroundVideo.pane'].resolveWebviewView(view);
   await view.receive({ type: 'ready' });
-  assert.ok(state.executed.some((args) => args[0] === 'setContext' && args[1] === 'backgroundVideo.active' && args[2] === true));
 
   await state.registered['backgroundVideo.toggleSeeThrough']();
   assert.equal(state.config['backgroundVideo.seeThrough'], false);
-  assert.deepEqual(state.executed.at(-1), ['backgroundImages.setSeeThrough', false, { openPane: false }]);
   await state.registered['backgroundVideo.toggleSeeThrough']();
   assert.equal(state.config['backgroundVideo.seeThrough'], true);
-  assert.deepEqual(state.executed.at(-1), ['backgroundImages.setSeeThrough', true, { openPane: false }]);
-  // Background Images' pane stays closed; this window's page tells the images page to reload its layers.
-  assert.ok(!state.executed.some((args) => args[0] === 'backgroundImages.pane.focus'));
-  assert.ok(view.posted.some((message) => message.type === 'relay' && message.action === 'refreshImages'));
-});
-
-test('Show or Hide Pictures hides the video and the images while either shows, and otherwise shows both', async () => {
-  build({ 'player.js': 'one' });
-  fs.mkdirSync(path.join(extensionPath, 'media'), { recursive: true });
-  fs.copyFileSync(path.join(repoRoot, 'media', 'pane.html'), path.join(extensionPath, 'media', 'pane.html'));
-  extension.activate(fakeContext());
-  const view = fakeView();
-  state.webviewProviders['backgroundVideo.pane'].resolveWebviewView(view);
-  await view.receive({ type: 'ready' });
-  const toggle = state.registered['backgroundVideo.toggleShow'];
-
-  // Images showing, no video open: hide both.
-  state.commandResults['backgroundImages.isEnabled'] = true;
-  await toggle();
+  await state.registered['backgroundVideo.toggleShow']();
   assert.equal(state.config['backgroundVideo.show'], false);
-  assert.deepEqual(state.executed.at(-1), ['backgroundImages.setEnabled', false, { openPane: false }]);
-  // Nothing showing: show both.
-  state.commandResults['backgroundImages.isEnabled'] = false;
-  await toggle();
+  await state.registered['backgroundVideo.toggleShow']();
   assert.equal(state.config['backgroundVideo.show'], true);
-  assert.deepEqual(state.executed.at(-1), ['backgroundImages.setEnabled', true, { openPane: false }]);
-  // Images turned off in their own pane, but a video plays: hide.
-  await view.receive({ type: 'status', url: 'https://example.com/film.mkv', paused: false });
-  await toggle();
-  assert.equal(state.config['backgroundVideo.show'], false);
-  // With the video hidden and images off, the next press shows both.
-  await toggle();
-  assert.equal(state.config['backgroundVideo.show'], true);
-  assert.deepEqual(state.executed.at(-1), ['backgroundImages.setEnabled', true, { openPane: false }]);
+  // Background Video never calls Background Images.
+  assert.ok(!state.executed.some((args) => String(args[0]).startsWith('backgroundImages.')));
 });

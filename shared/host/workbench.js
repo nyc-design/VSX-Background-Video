@@ -1,73 +1,24 @@
-// Installs an extension's page script into the editor. The editor serves files under its app root
-// to the page, so each script lives next to workbench.html, whose CSP allows same-origin scripts.
-// Each extension has its own folder and its own marked <script> block in workbench.html,
-// e.g. folder 'background-video' with <!-- background-video-start --> … <!-- background-video-end -->.
-const crypto = require('node:crypto');
-const fs = require('node:fs');
-const path = require('node:path');
+// The extension host's side of page-install.js: the editor's app root comes from the vscode API, and a
+// change the open page can't see yet is offered as a reload. A workspace that runs each extension's
+// install-page.js before the editor starts (see the root README) has the script in place already, so
+// activation finds nothing to change and shows no prompt.
 const vscode = require('vscode');
-const { copyAtomically, listFiles, writeAtomically } = require('./files.js');
+const pageInstall = require('./page-install.js');
 
-const workbenchDir = () => path.join(vscode.env.appRoot, 'out', 'vs', 'code', 'browser', 'workbench');
-// Lists what an installed folder holds, e.g. { build: '3f9c…', files: ['player.js', 'chunk-XIJOMZF5.js'] }.
-const BUILD_FILE = '.build.json';
+const workbenchDir = () => pageInstall.workbenchDir(vscode.env.appRoot);
+// options is { source, folder, entry }, e.g. { source: '<extension>/dist/player', folder: 'background-video', entry: 'player.js' }.
+const installPageScript = (options) => pageInstall.installPageScript({ appRoot: vscode.env.appRoot, ...options });
+const uninstallPageScript = (folder, folders) => pageInstall.uninstallPageScript({ appRoot: vscode.env.appRoot, folder, folders });
 
-// A hash of the built files. The version alone misses a rebuild that keeps it, and then the
-// old files stay installed and the browser keeps serving its cached script.
-function buildId(directory, files) {
-  const hash = crypto.createHash('sha256');
-  for (const name of files) hash.update(name).update('\0').update(fs.readFileSync(path.join(directory, name))).update('\0');
-  return hash.digest('hex').slice(0, 16);
-}
-
-function readJson(file) {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return null;
+// Remove from Editor's flag, a file in the extension's global storage that install-page.js reads too.
+// Earlier versions kept it in globalState under legacyKey, e.g. 'playerRemoved', which is moved once.
+function removedFlag(context, legacyKey) {
+  const storageDir = context.globalStorageUri.fsPath;
+  if (context.globalState.get(legacyKey)) {
+    pageInstall.setRemoved(storageDir, true);
+    context.globalState.update(legacyKey, undefined);
   }
-}
-
-const blockPattern = (folder) => new RegExp(`<!-- ${folder}-start -->[\\s\\S]*?<!-- ${folder}-end -->\\n?`, 'g');
-
-// Copies source (the built page script and its chunks) to the folder next to workbench.html and adds
-// a <script> tag for entry. Returns true when workbench.html changed, which takes a window reload to apply.
-function installPageScript({ source, folder, entry }) {
-  const files = listFiles(source);
-  const build = buildId(source, files);
-  const target = path.join(workbenchDir(), folder);
-  const buildFile = path.join(target, BUILD_FILE);
-  const installed = readJson(buildFile);
-  if (installed?.build !== build) {
-    for (const name of files) copyAtomically(path.join(source, name), path.join(target, name));
-    // A window that hasn't reloaded still runs the previous build and imports some of its chunks
-    // only when it needs them (an AC-3 decoder, say), so that build's files stay one more round.
-    const keep = new Set([...files, ...(installed?.files ?? []), BUILD_FILE]);
-    for (const name of listFiles(target)) {
-      if (!keep.has(name) && !name.endsWith('.tmp')) fs.rmSync(path.join(target, name), { force: true });
-    }
-    writeAtomically(buildFile, JSON.stringify({ build, files }));
-  }
-
-  const htmlFile = path.join(workbenchDir(), 'workbench.html');
-  const original = fs.readFileSync(htmlFile, 'utf8');
-  if (!original.includes('</html>')) throw new Error(`${htmlFile} has no </html> to add the script before`);
-  const scriptUrl = `{{WORKBENCH_WEB_BASE_URL}}/out/vs/code/browser/workbench/${folder}/${entry}?v=${build}`;
-  const patched = original
-    .replace(blockPattern(folder), '')
-    .replace('</html>', `<!-- ${folder}-start -->\n<script type="module" src="${scriptUrl}"></script>\n<!-- ${folder}-end -->\n</html>`);
-  if (patched === original) return false;
-  writeAtomically(htmlFile, patched);
-  return true;
-}
-
-// Removes the <script> block and the given folders, e.g. ['background-images', 'background-images-cache'].
-function uninstallPageScript(folder, folders = [folder]) {
-  const htmlFile = path.join(workbenchDir(), 'workbench.html');
-  const original = fs.readFileSync(htmlFile, 'utf8');
-  const cleaned = original.replace(blockPattern(folder), '');
-  if (cleaned !== original) writeAtomically(htmlFile, cleaned);
-  for (const name of folders) fs.rmSync(path.join(workbenchDir(), name), { recursive: true, force: true });
+  return { get: () => pageInstall.isRemoved(storageDir), set: (removed) => pageInstall.setRemoved(storageDir, removed) };
 }
 
 // Installs the page script and offers a reload when workbench.html changed. name is shown, e.g. 'Background Video'.
@@ -98,4 +49,4 @@ async function reportErrors(name, action) {
   }
 }
 
-module.exports = { workbenchDir, installPageScript, uninstallPageScript, installAndOfferReload, reportErrors };
+module.exports = { workbenchDir, installPageScript, uninstallPageScript, removedFlag, installAndOfferReload, reportErrors };

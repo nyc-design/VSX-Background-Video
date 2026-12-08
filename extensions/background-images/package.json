@@ -2,7 +2,7 @@
   "name": "background-images",
   "displayName": "Background Images",
   "description": "Shows images, or rotates through them, behind any part of the editor in code-server and VS Code Web. Every window and workspace shows the same images.",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "icon": "media/logo.png",
   "publisher": "nyc-design",
   "license": "MIT",
@@ -23,6 +23,9 @@
     "onStartupFinished"
   ],
   "main": "./dist/extension.js",
+  "codeServer": {
+    "installPage": "./dist/install-page.js"
+  },
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": true
@@ -123,18 +126,6 @@
         {
           "command": "backgroundImages.hide",
           "when": "backgroundImages.enabled"
-        },
-        {
-          "command": "backgroundImages.setSeeThrough",
-          "when": "false"
-        },
-        {
-          "command": "backgroundImages.setEnabled",
-          "when": "false"
-        },
-        {
-          "command": "backgroundImages.isEnabled",
-          "when": "false"
         }
       ]
     },
@@ -185,36 +176,19 @@
         "category": "Background Images"
       },
       {
-        "command": "backgroundImages.setSeeThrough",
-        "title": "Set See-through UI",
-        "category": "Background Images"
-      },
-      {
         "command": "backgroundImages.toggle",
         "title": "Show or Hide Images",
-        "category": "Background Images"
-      },
-      {
-        "command": "backgroundImages.setEnabled",
-        "title": "Set Show Images",
-        "category": "Background Images"
-      },
-      {
-        "command": "backgroundImages.isEnabled",
-        "title": "Are Images Shown",
         "category": "Background Images"
       }
     ],
     "keybindings": [
       {
         "command": "backgroundImages.toggle",
-        "key": "ctrl+alt+h",
-        "when": "!backgroundVideo.active"
+        "key": "ctrl+alt+shift+h"
       },
       {
         "command": "backgroundImages.toggleSeeThrough",
-        "key": "ctrl+alt+s",
-        "when": "!backgroundVideo.active"
+        "key": "ctrl+alt+shift+s"
       }
     ]
   },

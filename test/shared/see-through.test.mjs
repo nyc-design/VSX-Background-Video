@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { seeThroughDeclarations, uncoveredPartRules } from '../../shared/page/see-through.js';
+import { seeThroughDeclarations, seeThroughRules } from '../../shared/page/see-through.js';
 
 test('see-through clears the shell, keeps overlays at 60% and leaves other colors alone', () => {
   const css = seeThroughDeclarations([
@@ -23,15 +23,24 @@ const THEME = [
   ['--vscode-panel-background', '#1f1f1f'],
 ];
 
-test('parts with no picture under them keep the theme\'s color', () => {
-  const rules = uncoveredPartRules(THEME, new Set(['sidebar']));
-  assert.match(rules, /\.part\.editor \{[^}]* background-color: #1e1e1e !important; \}/);
-  assert.match(rules, /\.part\.auxiliarybar \{[^}]* background-color: #252526 !important; \}/);
-  // VS Code paints a floating panel from --vscode-panel-background, so the part gets the theme's value back.
-  assert.match(rules, /\.part\.panel \{[^}]*--vscode-panel-background: #1f1f1f !important;[^}]* background-color: #1f1f1f !important; \}/);
-  assert.doesNotMatch(rules, /\.part\.sidebar /);
+test('a part\'s picture clears only that part, so another extension\'s parts are untouched', () => {
+  const rules = seeThroughRules(THEME, new Set(['sidebar']), 'images');
+  assert.match(rules, /\.monaco-workbench \.part\.sidebar \{--modern-ui-shell-background: transparent !important;[^}]*--vscode-sideBar-background: transparent !important;/);
+  assert.match(rules, /^\.monaco-workbench,$/m);
+  assert.match(rules, /^\.monaco-workbench \.part\.sidebar > \.content,$/m);
+  assert.doesNotMatch(rules, /\.part\.editor|\.part\.panel|notification/);
+  assert.match(rules, /filter: url\(#background-view-images-editor-key\)/);
 });
 
-test('a full-window picture leaves every part see-through', () => {
-  assert.equal(uncoveredPartRules(THEME, new Set(['fullscreen', 'editor'])), '');
+test('a full-window picture rewrites the variables for the whole workbench', () => {
+  const rules = seeThroughRules(THEME, new Set(['fullscreen', 'editor']), 'video');
+  assert.match(rules, /^\.monaco-workbench \{--modern-ui-shell-background/m);
+  assert.match(rules, /^\.monaco-workbench \.part,$/m);
+  assert.match(rules, /\.monaco-workbench \.notification-toast \{ background-color: var\(--vscode-notifications-background\) !important; \}/);
+  assert.match(rules, /\.part\.editor \.title \.tab\.active/);
+  assert.match(rules, /filter: url\(#background-view-video-editor-key\)/);
+});
+
+test('nothing covered writes no rules', () => {
+  assert.equal(seeThroughRules(THEME, new Set(), 'video'), '');
 });

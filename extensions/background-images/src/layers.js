@@ -1,6 +1,6 @@
 // One layer per area that has images. With See-through UI on, a layer sits behind the UI and its
 // opacity works as brightness: a picture is darkened with filter: brightness(), which keeps its
-// transparent pixels, so a PNG's clear parts show the layer under it (see shared/page/stage.js for the
+// transparent pixels, so a PNG's clear parts show the layer under it (see shared/page/z-index.js for the
 // order). A video has no transparent pixels, so it is faded over a black backing, which looks the same
 // and costs nothing per frame. With See-through off, the layer is drawn over the UI at its opacity.
 // The extension puts the files in background-images-cache (see cache.js), so they load from the
@@ -14,7 +14,7 @@
 // Nothing here runs while no area rotates or plays a video. A rotating area has one timer, which stops
 // while the tab is hidden; a playing video draws once per video frame.
 import { AREAS, isVideoFile } from './common.js';
-import { Z_INDEX } from '../../../shared/page/stage.js';
+import { Z_INDEX } from '../../../shared/page/z-index.js';
 import { areaRect, createAreaWatcher } from '../../../shared/page/areas.js';
 
 const IMAGE_BASE = new URL('../background-images-cache/', import.meta.url);

@@ -87,18 +87,6 @@ class Store {
     return update;
   }
 
-  // Saves the store's first state.json from the backgroundVideo.images setting of Background Video
-  // 0.7.0 previews, e.g. { sidebar: { urls: [...], rotate: true, interval: 10 } }.
-  importFrom(groups) {
-    if (fs.existsSync(this.stateFile) || !groups || typeof groups !== 'object') return false;
-    return this.update((state) => {
-      for (const [area, group] of Object.entries(groups)) {
-        if (!state.areas[area]) continue;
-        state.areas[area] = { ...state.areas[area], images: (group?.urls ?? []).map((url) => ({ url })), rotate: group?.rotate, interval: group?.interval };
-      }
-    }).then(() => true);
-  }
-
   // The saved files, e.g. [{ name: 'sunset.jpg', size: 81234, modified: 1796677889000 }], by name.
   savedFiles() {
     if (!fs.existsSync(this.savedDirectory)) return [];

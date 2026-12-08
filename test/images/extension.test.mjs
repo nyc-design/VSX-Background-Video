@@ -7,6 +7,7 @@ import path from 'node:path';
 import { requireFromRepo, resetState, state } from '../support/fake-vscode.mjs';
 
 const extension = requireFromRepo('extensions/background-images/src/extension.js');
+const { Store } = requireFromRepo('extensions/background-images/src/store.js');
 const repoRoot = new URL('../../extensions/background-images/', import.meta.url).pathname;
 
 // A 1×1 PNG.
@@ -79,8 +80,8 @@ async function activateWithPane() {
   return pane;
 }
 
-test('the 0.7.0 preview setting is imported at activation and shown', async () => {
-  state.config['backgroundVideo.images'] = { sidebar: { urls: [`${origin}/art/sunset.png`], rotate: true, interval: 60 } };
+test('the stored images are shown at activation', async () => {
+  await new Store(storage).update((next) => { next.areas.sidebar = { ...next.areas.sidebar, images: [{ url: `${origin}/art/sunset.png` }], rotate: true, interval: 60 }; });
   const pane = await activateWithPane();
   const { layers } = await eventually(() => pane.posted.find((message) => message.layers?.areas.sidebar));
   assert.deepEqual({ ...layers.areas.sidebar, files: [], current: layers.areas.sidebar.files[0] === layers.areas.sidebar.current }, { files: [], current: true, opacity: 0.4, fit: 'cover', rotate: true, interval: 60 });
@@ -136,7 +137,7 @@ test('fit and opacity are kept per area', async () => {
   assert.equal(storedState().areas.sidebar.opacity, 0.4);
 });
 
-test('See-through UI is one switch for every area, which Background Video can set', async () => {
+test('See-through UI is one switch for every area', async () => {
   const pane = await activateWithPane();
   await pane.send({ type: 'upload', area: 'editor', name: 'dot.png', bytes: new Uint8Array(PNG) });
   await pane.send({ type: 'change', action: 'seeThrough', value: false });
@@ -144,28 +145,12 @@ test('See-through UI is one switch for every area, which Background Video can se
   assert.equal(pane.lastState().layers.seeThrough, false);
   await state.registered['backgroundImages.toggleSeeThrough']();
   assert.equal(storedState().seeThrough, true);
-  await state.registered['backgroundImages.setSeeThrough'](false);
-  assert.equal(storedState().seeThrough, false);
 });
 
-test('Show images can be toggled, set and read by Background Video', async () => {
-  await activateWithPane();
+test('Show or Hide Images opens the pane this window never loaded, so the change reaches its page', async () => {
+  extension.activate(context);
   await state.registered['backgroundImages.toggle']();
   assert.equal(storedState().enabled, false);
-  assert.equal(await state.registered['backgroundImages.isEnabled'](), false);
-  await state.registered['backgroundImages.setEnabled'](true);
-  assert.equal(await state.registered['backgroundImages.isEnabled'](), true);
-});
-
-test('Background Video\'s shortcuts change images without opening a pane this window never loaded', async () => {
-  extension.activate(context);
-  await state.registered['backgroundImages.setEnabled'](false, { openPane: false });
-  await state.registered['backgroundImages.setSeeThrough'](false, { openPane: false });
-  assert.equal(storedState().enabled, false);
-  assert.equal(storedState().seeThrough, false);
-  assert.ok(!state.executed.some((args) => args[0] === 'backgroundImages.pane.focus'));
-  // A change from the Command Palette still opens it, so it reaches this window's page.
-  await state.registered['backgroundImages.setEnabled'](true);
   assert.ok(state.executed.some((args) => args[0] === 'backgroundImages.pane.focus'));
 });
 

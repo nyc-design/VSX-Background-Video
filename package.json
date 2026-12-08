@@ -19,8 +19,5 @@
     "mediabunny": "^1.66.5",
     "opus-decoder": "^0.7.12",
     "webdav": "^5.12.0"
-  },
-  "dependencies": {
-    "@libmedia/avplayer": "1.4.0"
   }
 }
