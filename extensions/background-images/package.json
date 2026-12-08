@@ -117,6 +117,10 @@
         {
           "command": "backgroundImages.hide",
           "when": "backgroundImages.enabled"
+        },
+        {
+          "command": "backgroundImages.setSeeThrough",
+          "when": "false"
         }
       ]
     },
@@ -141,13 +145,13 @@
       },
       {
         "command": "backgroundImages.addSavedToArea",
-        "title": "Show in Area\u2026",
+        "title": "Show in Area…",
         "category": "Background Images",
         "icon": "$(add)"
       },
       {
         "command": "backgroundImages.renameSaved",
-        "title": "Rename\u2026",
+        "title": "Rename…",
         "category": "Background Images"
       },
       {
@@ -159,6 +163,23 @@
         "command": "backgroundImages.uninstall",
         "title": "Remove from Editor",
         "category": "Background Images"
+      },
+      {
+        "command": "backgroundImages.toggleSeeThrough",
+        "title": "Toggle See-through UI",
+        "category": "Background Images"
+      },
+      {
+        "command": "backgroundImages.setSeeThrough",
+        "title": "Set See-through UI",
+        "category": "Background Images"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "backgroundImages.toggleSeeThrough",
+        "key": "ctrl+alt+s",
+        "when": "!backgroundVideo.active"
       }
     ]
   },

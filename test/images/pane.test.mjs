@@ -6,13 +6,14 @@ const repoRoot = new URL('../../extensions/background-images/', import.meta.url)
 let paneScript;
 before(async () => { paneScript = await bundlePane(`${repoRoot}src/pane.js`); });
 
-const group = (images = [], fit = 'cover') => ({ images, fit, rotate: false, interval: 300 });
+const group = (images = [], fit = 'cover', opacity = 0.4) => ({ images, opacity, fit, rotate: false, interval: 300 });
 const STATE = {
   enabled: true,
-  opacity: 0.4,
-  areas: { fullscreen: group(), editor: group([{ url: 'https://img.example.com/a/sunset.jpg' }, { saved: 'dot.png' }], 'contain'), sidebar: group(), auxiliarybar: group(), panel: group() },
+  seeThrough: false,
+  areas: { fullscreen: group(), editor: group([{ url: 'https://img.example.com/a/sunset.jpg' }, { saved: 'loop.mp4' }], 'contain', 0.9), sidebar: group(), auxiliarybar: group(), panel: group() },
 };
-const LAYERS = { opacity: 0.4, areas: { editor: { files: ['3f9c0a1be2d47781.jpg'], fit: 'contain', rotate: false, interval: 300 } } };
+const LAYERS = { seeThrough: false, areas: { editor: { files: ['3f9c0a1be2d47781.jpg', '0123456789abcdef.mp4'], opacity: 0.9, fit: 'contain', rotate: false, interval: 300 } } };
+const SOURCES = { '3f9c0a1be2d47781.jpg': STATE.areas.editor.images[0], '0123456789abcdef.mp4': STATE.areas.editor.images[1] };
 
 test('the extension\'s layers go to this window\'s page, and a stranger\'s state is ignored', () => {
   const pane = loadPaneScript(paneScript);
@@ -23,15 +24,18 @@ test('the extension\'s layers go to this window\'s page, and a stranger\'s state
   assert.deepEqual(pane.toTop, [{ message: { source: 'background-images-pane', layers: LAYERS }, targetOrigin: '*' }]);
 });
 
-test('the area picker shows that area\'s images and fit, and changes go to that area', () => {
+test('the area picker shows that area\'s images, opacity and fit, and changes go to that area', () => {
   const pane = loadPaneScript(paneScript);
   pane.fromExtension({ type: 'state', state: STATE, layers: LAYERS });
+  assert.equal(pane.element('see-through').checked, false);
   assert.equal(pane.element('fit').value, 'cover');
+  assert.equal(pane.element('opacity').value, '0.4');
   pane.element('area').value = 'editor';
   pane.element('area').dispatch('change');
   assert.equal(pane.element('fit').value, 'contain');
+  assert.equal(pane.element('opacity').value, '0.9');
   const rows = pane.element('image-list').children;
-  assert.deepEqual(rows.map((row) => row.children[0].textContent), ['sunset.jpg', 'dot.png']);
+  assert.deepEqual(rows.map((row) => row.children[0].textContent), ['sunset.jpg', 'loop.mp4']);
   // Only the URL image has a Save button.
   assert.deepEqual(rows.map((row) => row.children[1].children.length), [2, 1]);
   pane.element('fit').dispatch('change', { target: { value: 'cover' } });
@@ -53,4 +57,17 @@ test('an uploaded file goes to the extension as bytes for the area being edited'
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(pane.toExtension.at(-1), upload, 'a file over the limit is not sent');
   assert.match(pane.element('status').textContent, /Over 50 MB: huge.png/);
+});
+
+test('a video the page can\'t play is marked in its row, and only the page may say so', () => {
+  const pane = loadPaneScript(paneScript);
+  pane.fromExtension({ type: 'state', state: STATE, layers: LAYERS, sources: SOURCES });
+  pane.element('area').value = 'editor';
+  pane.element('area').dispatch('change');
+  const report = { data: { source: 'background-images-page', unplayable: ['0123456789abcdef.mp4'] } };
+  pane.raw({ ...report, source: { length: 0 } });
+  assert.equal(pane.element('image-list').children[1].children[0].className, 'name');
+  pane.raw({ ...report, source: pane.top });
+  assert.equal(pane.element('image-list').children[1].children[0].className, 'name failed');
+  assert.match(pane.element('status').textContent, /Can't play loop.mp4 in this browser/);
 });

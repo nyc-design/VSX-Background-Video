@@ -203,3 +203,21 @@ test('Remove Player from Editor stays removed after a reload until a video is op
   assert.match(html(), /background-video-start/);
   assert.equal(remembered.get('playerRemoved'), false);
 });
+
+test('Toggle See-through UI switches the setting and sets Background Images to match', async () => {
+  build({ 'player.js': 'one' });
+  fs.mkdirSync(path.join(extensionPath, 'media'), { recursive: true });
+  fs.copyFileSync(path.join(repoRoot, 'media', 'pane.html'), path.join(extensionPath, 'media', 'pane.html'));
+  extension.activate(fakeContext());
+  const view = fakeView();
+  state.webviewProviders['backgroundVideo.pane'].resolveWebviewView(view);
+  await view.receive({ type: 'ready' });
+  assert.ok(state.executed.some((args) => args[0] === 'setContext' && args[1] === 'backgroundVideo.active' && args[2] === true));
+
+  await state.registered['backgroundVideo.toggleSeeThrough']();
+  assert.equal(state.config['backgroundVideo.seeThrough'], false);
+  assert.deepEqual(state.executed.at(-1), ['backgroundImages.setSeeThrough', false]);
+  await state.registered['backgroundVideo.toggleSeeThrough']();
+  assert.equal(state.config['backgroundVideo.seeThrough'], true);
+  assert.deepEqual(state.executed.at(-1), ['backgroundImages.setSeeThrough', true]);
+});

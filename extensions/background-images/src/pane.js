@@ -9,7 +9,7 @@ import '@vscode-elements/elements/dist/vscode-option/index.js';
 import '@vscode-elements/elements/dist/vscode-single-select/index.js';
 import '@vscode-elements/elements/dist/vscode-textfield/index.js';
 import '@vscode-elements/elements/dist/vscode-toolbar-button/index.js';
-import { AREAS, FITS, MAX_IMAGE_BYTES, PANE_SOURCE, ROTATION_STOPS, formatInterval, imageLabel, rotationStopIndex } from './common.js';
+import { AREAS, FITS, MAX_FILE_BYTES, PAGE_SOURCE, PANE_SOURCE, ROTATION_STOPS, formatInterval, imageLabel, rotationStopIndex } from './common.js';
 import { isChildFrame } from '../../../shared/frames.js';
 import { fillSelect, paintSlider, setIfChanged } from '../../../shared/pane/controls.js';
 
@@ -17,9 +17,15 @@ const vscode = acquireVsCodeApi();
 const element = (id) => document.getElementById(id);
 const toExtension = (message) => vscode.postMessage(message);
 
-// The extension's last state, e.g. { enabled, opacity, areas: { editor: { images, fit, rotate, interval } } }.
+// The extension's last state, e.g. { enabled, seeThrough, areas: { editor: { images, opacity, fit, rotate, interval } } }.
 let state = null;
+// The extension's failures (downloads), e.g. [{ image: { url }, message }], and the page's: the cached
+// files this browser can't play, which sources (cached file → image) maps back to the area's list.
 let failures = [];
+let sources = {};
+let unplayable = [];
+const UNPLAYABLE_MESSAGE = 'this browser can\'t play this video. Use an H.264 MP4 or a WebM.';
+const allFailures = () => [...failures, ...unplayable.filter((file) => sources[file]).map((file) => ({ image: sources[file], message: UNPLAYABLE_MESSAGE }))];
 // The area being edited, remembered across reloads of the pane.
 let area = vscode.getState()?.area ?? 'fullscreen';
 // A typed URL stays in the field until the image is added, so a failed download doesn't lose it.
@@ -41,6 +47,7 @@ element('area').addEventListener('change', (event) => {
   render();
 });
 element('enabled').addEventListener('change', (event) => change('enabled', { value: event.target.checked }));
+element('see-through').addEventListener('change', (event) => change('seeThrough', { value: event.target.checked }));
 element('opacity').addEventListener('input', () => showOpacity());
 element('opacity').addEventListener('change', () => change('opacity', { value: Number(element('opacity').value) }));
 element('fit').addEventListener('change', (event) => change('fit', { value: event.target.value }));
@@ -60,9 +67,9 @@ element('add-url').addEventListener('click', addTypedUrl);
 async function upload(files) {
   const images = [...files];
   if (!images.length) return;
-  const tooLarge = images.filter((file) => file.size > MAX_IMAGE_BYTES);
+  const tooLarge = images.filter((file) => file.size > MAX_FILE_BYTES);
   if (tooLarge.length) {
-    showStatus(`Over ${MAX_IMAGE_BYTES / 2 ** 20} MB: ${tooLarge.map((file) => file.name).join(', ')}`, true);
+    showStatus(`Over ${MAX_FILE_BYTES / 2 ** 20} MB: ${tooLarge.map((file) => file.name).join(', ')}`, true);
     return;
   }
   showStatus(images.length === 1 ? `Uploading ${images[0].name}…` : `Uploading ${images.length} images…`);
@@ -106,8 +113,8 @@ function iconButton(icon, label, onClick) {
 }
 
 // A list row: the image's name, and its save and remove buttons on hover.
-function imageRow(image, index) {
-  const failure = failures.find((entry) => entry.image.url === image.url && entry.image.saved === image.saved);
+function imageRow(image, index, rowFailures) {
+  const failure = rowFailures.find((entry) => entry.image.url === image.url && entry.image.saved === image.saved);
   const row = document.createElement('li');
   const name = document.createElement('span');
   name.className = failure ? 'name failed' : 'name';
@@ -125,19 +132,21 @@ function render() {
   if (!state) return;
   const group = state.areas[area];
   setIfChanged(element('enabled'), 'checked', state.enabled);
-  if (document.activeElement !== element('opacity')) setIfChanged(element('opacity'), 'value', String(state.opacity));
+  setIfChanged(element('see-through'), 'checked', state.seeThrough);
+  if (document.activeElement !== element('opacity')) setIfChanged(element('opacity'), 'value', String(group.opacity));
   showOpacity();
   if (pendingUrl && group.images.some((image) => image.url === pendingUrl)) {
     pendingUrl = '';
     element('url').value = '';
   }
-  const key = JSON.stringify([area, group.images, failures]);
+  const rowFailures = allFailures();
+  const key = JSON.stringify([area, group.images, rowFailures]);
   if (key !== renderedList) {
     renderedList = key;
     const empty = document.createElement('li');
     empty.className = 'empty';
     empty.textContent = 'No images in this area';
-    element('image-list').replaceChildren(...(group.images.length ? group.images.map(imageRow) : [empty]));
+    element('image-list').replaceChildren(...(group.images.length ? group.images.map((image, index) => imageRow(image, index, rowFailures)) : [empty]));
   }
   setIfChanged(element('fit'), 'value', group.fit);
   setIfChanged(element('rotate'), 'checked', group.rotate);
@@ -147,12 +156,21 @@ function render() {
 }
 
 window.addEventListener('message', (event) => {
+  const message = event.data;
+  // The page reports the video files this browser can't play.
+  if (event.source === window.top && message?.source === PAGE_SOURCE) {
+    unplayable = Array.isArray(message.unplayable) ? message.unplayable : [];
+    const names = unplayable.filter((file) => sources[file]).map((file) => imageLabel(sources[file]));
+    if (names.length) showStatus(`Can't play ${names.join(', ')} in this browser. Use an H.264 MP4 or a WebM.`, true);
+    render();
+    return;
+  }
   // The extension's messages come from the webview host frame, this frame's real parent.
   if (!isChildFrame(event.source, window)) return;
-  const message = event.data;
   if (message?.type === 'state') {
     state = message.state;
     failures = message.failures ?? [];
+    sources = message.sources ?? {};
     render();
     // The layers hold file names and display values only, so they can go to the page without knowing its origin.
     window.top.postMessage({ source: PANE_SOURCE, layers: message.layers }, '*');

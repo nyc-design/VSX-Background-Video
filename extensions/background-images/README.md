@@ -1,6 +1,6 @@
 # Background Images
 
-Shows pictures behind the editor in code-server and VS Code Web: one for the whole window, or a different one behind the editor, the side bar, the secondary side bar or the panel. An area can also rotate through several.
+Shows pictures or short looping videos behind the editor in code-server and VS Code Web: one for the whole window, or a different one behind the editor, the side bar, the secondary side bar or the panel. An area can also rotate through several.
 Every window and workspace shows the same images. It works on its own or alongside [Background Video](../background-video/README.md), whose video plays over a full-window image.
 
 ## Use
@@ -8,12 +8,14 @@ Every window and workspace shows the same images. It works on its own or alongsi
 Open **Background Images** in the activity bar. The **Images** pane has:
 
 - **Show images**, which turns images on or off in every window and workspace (also **Background Images: Show Images** and **Hide Images** in the Command Palette).
-- **Opacity**, which works as brightness, because each picture sits on black.
-- **Area**, which picks the area the controls below edit. Each area keeps its own images, **Fit** (Cover fills and crops, Contain shows the whole image) and rotation.
+- **See-through UI**, which works like Background Video's: on, the pictures sit behind a transparent UI; off, they're drawn over the UI at the area's opacity.
+- **Area**, which picks the area the controls below edit. Each area keeps its own images, **Opacity**, **Fit** (Cover fills and crops, Contain shows the whole image) and rotation. With See-through on, opacity works as brightness, because each picture sits on black.
 - The area's list. Hover a row to **save** a URL image or **remove** it from the area.
 - A URL field, and **Upload** for files on your computer. You can also drop files on the pane.
+- An area can hold a short video (MP4, M4V, MOV or WebM) instead of a picture. It loops, muted, as an animated background. A video the browser can't play is marked in the list; use an H.264 MP4 or a WebM. Safari plays HEVC, Chromium usually doesn't.
 - **Rotate**, which moves to the area's next image at the interval set by the slider (10 seconds to an hour).
 
+`Ctrl+Alt+S` turns See-through UI on or off, here and in Background Video together.
 `Ctrl+Alt+H` hides or shows every picture, including Background Video's, in every window of this browser. Unlike Show images, it is kept per browser rather than in the shared state, and it keeps working when a picture covers the whole editor.
 
 The first time, the extension adds its script to the editor page and asks you to reload.
@@ -28,13 +30,13 @@ Deleting a saved URL image returns its areas to the URL; deleting an upload remo
 
 ## What is kept where
 
-- `state.json`, next to `saved/`, holds Show images, the opacity and each area's images, fit and rotation. Every window watches it, so a change in one workspace reaches the others.
+- `state.json`, next to `saved/`, holds Show images, See-through UI and each area's images, opacity, fit and rotation. Every window watches it, so a change in one workspace reaches the others.
 - The pictures the page shows are copied or downloaded into `out/vs/code/browser/workbench/background-images-cache/`, next to the page script, with a `layers.json` listing each area's files. The page loads them from the editor's own origin, which its CSP allows; an `http:` server would be blocked as mixed content on an `https:` editor.
 - Background Video 0.7.0 previews kept images in the `backgroundVideo.images` setting. They are imported once, into a new `state.json`.
 
 ## Safety
 
-The extension host fetches each URL and checks the bytes with [file-type](https://github.com/sindresorhus/file-type), so the image must be PNG, JPEG, GIF, WebP, AVIF or BMP, up to 50 MB, whatever the file name or Content-Type says.
+The extension host fetches each URL and checks the bytes with [file-type](https://github.com/sindresorhus/file-type), so the file must be a PNG, JPEG, GIF, WebP, AVIF or BMP image, or an MP4, M4V, MOV or WebM video, up to 50 MB, whatever the file name or Content-Type says.
 SVG isn't accepted, because the editor serves the file from its own origin, where a script in an SVG opened as a page could run with the editor's access.
 A URL with a user name or password is refused; upload that image instead.
 
@@ -42,7 +44,8 @@ A URL with a user name or password is refused; upload that image instead.
 
 - The extension copies its page script (about 12 KB) into `out/vs/code/browser/workbench/background-images/` and adds a `<script>` tag to `workbench.html`, which the page's `script-src 'self'` CSP allows. An editor update restores `workbench.html`, and the next activation adds the tag again.
 - Each area with images gets one `<img>` layer behind the UI, on black. A full-window image sits under the part images, and Background Video's video sits above both.
-- The theme's backgrounds are made see-through where a picture is, with the same rules as Background Video's See-through UI (`shared/page/see-through.js`). Parts with no picture keep their theme color. The terminal draws its background into a canvas when GPU acceleration is on, so an SVG filter keys out the terminal's background color, like the minimap's.
+- A video plays in a muted, looping `<video>` that isn't in the page, and each new frame is drawn to a canvas in the layer (`requestVideoFrameCallback`). Background Video draws to a canvas for the same reason: in Safari's native fullscreen, a playing `<video>` on screen paces the whole window to the film. The video pauses while the tab is hidden or `Ctrl+Alt+H` hides the pictures.
+- The theme's backgrounds are made see-through where a picture is, with the same rules as Background Video's See-through UI (`shared/page/see-through.js`). Parts with no picture keep their theme color. The terminal draws its background into a canvas when GPU acceleration is on, which CSS can't clear, so both extensions set a transparent `terminal.background` for the current theme in `workbench.colorCustomizations`. A value you set yourself is kept, and **Remove from Editor** takes it out again.
 - A window hears of a change three ways: its own pane passes the new layers on at once, a page that hears of one tells the browser's other windows through `localStorage`, and a page reads `layers.json` again when its tab or window comes back (at most every 2 seconds). That last one covers a change made in another browser or workspace.
 - With no rotating area, the page sets no timers. A rotating area has one timer, which stops while the tab is hidden.
 - **Background Images: Remove from Editor** removes the tag, the script and the cached pictures. Changing the images adds them back.

@@ -151,6 +151,11 @@
         "command": "backgroundVideo.uninstall",
         "title": "Remove Player from Editor",
         "category": "Background Video"
+      },
+      {
+        "command": "backgroundVideo.toggleSeeThrough",
+        "title": "Toggle See-through UI",
+        "category": "Background Video"
       }
     ],
     "configuration": {
@@ -202,7 +207,7 @@
         "backgroundVideo.seeThrough": {
           "type": "boolean",
           "default": true,
-          "description": "While a video plays, draw it behind the UI and make the theme's background colors transparent (CSS in the page only; no settings are changed). Syntax colors stay the theme's."
+          "markdownDescription": "While a video plays, draw it behind the UI and make the theme's background colors transparent (CSS in the page, plus a transparent terminal background for the current theme). Syntax colors stay the theme's. `Ctrl+Alt+S` switches it, and Background Images' with it."
         },
         "backgroundVideo.fit": {
           "type": "string",
@@ -257,7 +262,13 @@
           "description": "Audio volume."
         }
       }
-    }
+    },
+    "keybindings": [
+      {
+        "command": "backgroundVideo.toggleSeeThrough",
+        "key": "ctrl+alt+s"
+      }
+    ]
   },
   "homepage": "https://github.com/nyc-design/VSX-Background-Video",
   "bugs": {

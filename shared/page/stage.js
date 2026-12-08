@@ -13,11 +13,13 @@ import { setSeeThrough } from './see-through.js';
 import { matchesShortcut, parseShortcut } from './shortcuts.js';
 
 const STAGE_KEY = Symbol.for('background-view.stage');
-const STAGE_VERSION = 2;
+const STAGE_VERSION = 3;
 export const HIDE_SHORTCUT = 'Ctrl+Alt+H';
 const HIDDEN_KEY = 'background-view:hidden';
 const LAYER_ATTRIBUTE = 'data-background-view-layer';
 const HIDDEN_CLASS = 'background-view-hidden';
+// Fired on window when Ctrl+Alt+H hides or shows the pictures, e.g. so a looping video can pause.
+export const HIDDEN_EVENT = 'background-view:hidden';
 
 // The layers behind the UI, bottom first: a full-window image, a part's image, then the video.
 // Over the UI, the video sits at OVER and the subtitles and labels at TOP.
@@ -65,6 +67,7 @@ function createStage(states) {
       if (hidden === stage.hidden) return;
       stage.hidden = hidden;
       stage.apply();
+      window.dispatchEvent(new Event(HIDDEN_EVENT));
       if (!announce) return;
       note.textContent = hidden ? `Background hidden · ${HIDE_SHORTCUT} shows it` : 'Background shown';
       note.style.display = 'block';
@@ -116,6 +119,7 @@ function currentStage() {
 export function joinStage(source) {
   currentStage();
   return {
+    hidden: () => currentStage().hidden,
     update({ behind, covered }) {
       const stage = currentStage();
       stage.states.set(source, { behind: Boolean(behind), covered: [...covered] });

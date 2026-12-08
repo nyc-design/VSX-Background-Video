@@ -1,5 +1,5 @@
-// What every window and workspace shares: state.json (Enable, opacity, and each area's images, fit
-// and rotation) and the saved/ folder of image files that must outlive their URL (uploads, and URLs
+// What every window and workspace shares: state.json (Show images, See-through UI, and each area's
+// images, opacity, fit and rotation) and the saved/ folder of image files that must outlive their URL (uploads, and URLs
 // the user chose to save). Both live in the extension's global storage, which every workspace on the
 // host mounts (Coder-Workspaces bind-mounts code-server's User/globalStorage), so they survive restarts.
 const fs = require('node:fs');
@@ -10,26 +10,31 @@ const { writeAtomically } = require('../../../shared/host/files.js');
 const STATE_FILE = 'state.json';
 const SAVED_FOLDER = 'saved';
 
-// An area's image is a URL ({ url }), a saved file ({ saved: 'sunset.jpg' }) or a saved copy of a URL
-// ({ url, saved }). A saved file is shown from its copy, so it works after the URL goes away.
+// An area's image (or short video) is a URL ({ url }), a saved file ({ saved: 'sunset.jpg' }) or a
+// saved copy of a URL ({ url, saved }). A saved file is shown from its copy, so it works after the URL goes away.
 function normalizeImage(image) {
   const url = typeof image?.url === 'string' && image.url ? image.url : undefined;
   const saved = typeof image?.saved === 'string' && image.saved ? path.basename(image.saved) : undefined;
   return url || saved ? { ...(url ? { url } : {}), ...(saved ? { saved } : {}) } : null;
 }
 
+// A number from 0 to 1, or undefined.
+const asOpacity = (value) => (value !== null && value !== '' && Number(value) >= 0 && Number(value) <= 1 ? Number(value) : undefined);
+
 // state.json with every field filled in, e.g.
-// { enabled: true, opacity: 0.4, areas: { editor: { images: [{ url }], fit: 'cover', rotate: false, interval: 300 }, ... } }
+// { enabled: true, seeThrough: true, areas: { editor: { images: [{ url }], opacity: 0.4, fit: 'cover', rotate: false, interval: 300 }, ... } }
+// Before opacity was per area, one opacity applied to every area, so it is each area's starting value.
 function normalizeState(value) {
-  const opacity = Number(value?.opacity);
+  const sharedOpacity = asOpacity(value?.opacity) ?? DEFAULT_OPACITY;
   return {
     enabled: value?.enabled !== false,
-    opacity: opacity >= 0 && opacity <= 1 ? opacity : DEFAULT_OPACITY,
+    seeThrough: value?.seeThrough !== false,
     areas: Object.fromEntries(Object.keys(AREAS).map((area) => {
       const group = value?.areas?.[area] ?? {};
       const interval = Number(group.interval);
       return [area, {
         images: (Array.isArray(group.images) ? group.images : []).map(normalizeImage).filter(Boolean),
+        opacity: asOpacity(group.opacity) ?? sharedOpacity,
         fit: Object.hasOwn(FITS, group.fit) ? group.fit : 'cover',
         rotate: Boolean(group.rotate),
         interval: interval >= ROTATION_STOPS[0] ? interval : DEFAULT_ROTATION_SECONDS,

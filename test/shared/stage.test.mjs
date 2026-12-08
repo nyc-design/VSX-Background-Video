@@ -12,7 +12,8 @@ const listeners = {};
 const storage = new Map();
 const element = () => ({ style: {}, setAttribute() {}, remove() {} });
 const rootClasses = new Set();
-globalThis.window = { addEventListener: (type, listener) => { (listeners[type] ??= []).push(listener); } };
+const dispatched = [];
+globalThis.window = { addEventListener: (type, listener) => { (listeners[type] ??= []).push(listener); }, dispatchEvent: (event) => dispatched.push(event.type) };
 globalThis.localStorage = { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) };
 globalThis.document = {
   head: { append() {} },
@@ -54,6 +55,8 @@ test('Ctrl+Alt+H hides every picture and the see-through, remembers it, and show
   assert.equal(document.body.style.background, '');
   assert.ok(rootClasses.has('background-view-hidden'));
   assert.equal(storage.get('background-view:hidden'), '1');
+  assert.equal(images.hidden(), true);
+  assert.deepEqual(dispatched, ['background-view:hidden']);
   // Still hidden after a script's next update.
   images.update({ behind: true, covered: new Set(['editor', 'panel']) });
   assert.deepEqual(calls.at(-1), [false, []]);

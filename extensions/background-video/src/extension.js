@@ -185,6 +185,15 @@ function activate(context) {
   register('backgroundVideo.skipForward', () => pane.relay('skip', SKIP_FORWARD_SECONDS));
   register('backgroundVideo.skipBack', () => pane.relay('skip', -SKIP_BACK_SECONDS));
   register('backgroundVideo.nextAudioTrack', () => pane.relay('nextAudioTrack'));
+  // Ctrl+Alt+S. Background Images keeps its own See-through UI, which this sets to match, so one key
+  // switches both. Its own Ctrl+Alt+S binding steps aside while backgroundVideo.active is set.
+  register('backgroundVideo.toggleSeeThrough', async () => {
+    const value = !settings().get('seeThrough', true);
+    await settings().update('seeThrough', value, vscode.ConfigurationTarget.Global);
+    // The pane passes the new setting to this window's page, so it must be loaded.
+    if (!pane.isReady()) await vscode.commands.executeCommand('backgroundVideo.pane.focus');
+    await vscode.commands.executeCommand('backgroundImages.setSeeThrough', value).then(undefined, () => {});
+  });
   register('backgroundVideo.seek', async () => {
     const text = await vscode.window.showInputBox({
       prompt: 'Go to time (h:mm:ss, m:ss or seconds)',
@@ -216,6 +225,7 @@ function activate(context) {
     if (event.affectsConfiguration('backgroundVideo')) pane.postSettings();
   }));
 
+  vscode.commands.executeCommand('setContext', 'backgroundVideo.active', true);
   if (!context.globalState.get(REMOVED_KEY)) workbench.installAndOfferReload(NAME, installOptions(context));
   context.subscriptions.push(terminalClear.watchTerminalClear(reportErrors, () => !context.globalState.get(REMOVED_KEY)));
   fs.rmSync(path.join(workbench.workbenchDir(), OLD_IMAGES_FOLDER), { recursive: true, force: true });

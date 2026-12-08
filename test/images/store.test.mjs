@@ -12,12 +12,18 @@ beforeEach(() => { directory = fs.mkdtempSync(path.join(os.tmpdir(), 'background
 afterEach(() => fs.rmSync(directory, { recursive: true, force: true }));
 
 test('the state is filled in for every area and bad values fall back to defaults', () => {
-  const state = normalizeState({ enabled: false, opacity: 7, areas: { editor: { images: [{ url: 'https://a/x.jpg' }, { saved: '../../etc/passwd' }, 7, {}], fit: 'stretch', interval: 3 } } });
+  const state = normalizeState({ enabled: false, areas: { editor: { images: [{ url: 'https://a/x.jpg' }, { saved: '../../etc/passwd' }, 7, {}], opacity: 7, fit: 'stretch', interval: 3 } } });
   assert.equal(state.enabled, false);
-  assert.equal(state.opacity, 0.4);
+  assert.equal(state.seeThrough, true);
   assert.deepEqual(Object.keys(state.areas), ['fullscreen', 'editor', 'sidebar', 'auxiliarybar', 'panel']);
-  assert.deepEqual(state.areas.editor, { images: [{ url: 'https://a/x.jpg' }, { saved: 'passwd' }], fit: 'cover', rotate: false, interval: 300 });
+  assert.deepEqual(state.areas.editor, { images: [{ url: 'https://a/x.jpg' }, { saved: 'passwd' }], opacity: 0.4, fit: 'cover', rotate: false, interval: 300 });
   assert.equal(normalizeState(undefined).enabled, true);
+});
+
+test('the opacity every area shared before becomes each area\'s own, and 0 is kept', () => {
+  const state = normalizeState({ opacity: 0.7, areas: { panel: { opacity: 0 } } });
+  assert.equal(state.areas.editor.opacity, 0.7);
+  assert.equal(state.areas.panel.opacity, 0);
 });
 
 test('saved names keep the stem, take the checked type and never overwrite', () => {
@@ -33,7 +39,7 @@ test('quick updates each start from the one before', async () => {
     store.update((state) => { state.areas.editor.rotate = true; }),
     store.update((state) => { state.areas.editor.interval = 60; }),
   ]);
-  assert.deepEqual(store.read().areas.editor, { images: [], fit: 'cover', rotate: true, interval: 60 });
+  assert.deepEqual(store.read().areas.editor, { images: [], opacity: 0.4, fit: 'cover', rotate: true, interval: 60 });
 });
 
 test('renaming a saved image renames it in every area', async () => {
@@ -58,7 +64,7 @@ test('deleting a saved image removes an upload and returns a saved URL to its UR
 test('the 0.7.0 preview setting is imported once, and only into a new store', async () => {
   const store = new Store(directory);
   assert.equal(await store.importFrom({ sidebar: { urls: ['https://a/x.jpg'], rotate: true, interval: 60 }, nowhere: { urls: ['https://a/y.jpg'] } }), true);
-  assert.deepEqual(store.read().areas.sidebar, { images: [{ url: 'https://a/x.jpg' }], fit: 'cover', rotate: true, interval: 60 });
+  assert.deepEqual(store.read().areas.sidebar, { images: [{ url: 'https://a/x.jpg' }], opacity: 0.4, fit: 'cover', rotate: true, interval: 60 });
   assert.equal(await store.importFrom({ editor: { urls: ['https://a/z.jpg'] } }), false);
   assert.deepEqual(store.read().areas.editor.images, []);
 });

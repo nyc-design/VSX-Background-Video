@@ -83,7 +83,7 @@ test('the 0.7.0 preview setting is imported at activation and shown', async () =
   state.config['backgroundVideo.images'] = { sidebar: { urls: [`${origin}/art/sunset.png`], rotate: true, interval: 60 } };
   const pane = await activateWithPane();
   const { layers } = await eventually(() => pane.posted.find((message) => message.layers?.areas.sidebar));
-  assert.deepEqual({ ...layers.areas.sidebar, files: [] }, { files: [], fit: 'cover', rotate: true, interval: 60 });
+  assert.deepEqual({ ...layers.areas.sidebar, files: [] }, { files: [], opacity: 0.4, fit: 'cover', rotate: true, interval: 60 });
   assert.ok(fs.existsSync(path.join(cacheDir(), layers.areas.sidebar.files[0])));
   assert.deepEqual(state.executed.find((args) => args[0] === 'setContext'), ['setContext', 'backgroundImages.enabled', true]);
 });
@@ -125,10 +125,25 @@ test('Hide turns images off in every window and Show brings them back', async ()
   assert.equal(pane.lastState().layers.areas.fullscreen.files.length, 1);
 });
 
-test('per-area fit is kept apart from the other areas', async () => {
+test('fit and opacity are kept per area', async () => {
   const pane = await activateWithPane();
   await pane.send({ type: 'change', action: 'fit', area: 'editor', value: 'contain' });
   await pane.send({ type: 'change', action: 'fit', area: 'editor', value: 'stretch' });
+  await pane.send({ type: 'change', action: 'opacity', area: 'editor', value: 0.8 });
   assert.equal(storedState().areas.editor.fit, 'contain');
+  assert.equal(storedState().areas.editor.opacity, 0.8);
   assert.equal(storedState().areas.sidebar.fit, 'cover');
+  assert.equal(storedState().areas.sidebar.opacity, 0.4);
+});
+
+test('See-through UI is one switch for every area, which Background Video can set', async () => {
+  const pane = await activateWithPane();
+  await pane.send({ type: 'upload', area: 'editor', name: 'dot.png', bytes: new Uint8Array(PNG) });
+  await pane.send({ type: 'change', action: 'seeThrough', value: false });
+  assert.equal(storedState().seeThrough, false);
+  assert.equal(pane.lastState().layers.seeThrough, false);
+  await state.registered['backgroundImages.toggleSeeThrough']();
+  assert.equal(storedState().seeThrough, true);
+  await state.registered['backgroundImages.setSeeThrough'](false);
+  assert.equal(storedState().seeThrough, false);
 });

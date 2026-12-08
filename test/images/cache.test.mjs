@@ -53,10 +53,10 @@ test('sync fetches each image once, writes the layers and removes files no area 
   }));
 
   assert.deepEqual(Object.keys(layers.areas), ['fullscreen', 'editor']);
-  assert.equal(layers.opacity, 0.4);
+  assert.equal(layers.seeThrough, true);
   assert.equal(layers.areas.fullscreen.fit, 'contain');
   assert.equal(layers.areas.fullscreen.files[0], layers.areas.editor.files[0]);
-  assert.deepEqual({ ...layers.areas.editor, files: [] }, { files: [], fit: 'cover', rotate: true, interval: 60 });
+  assert.deepEqual({ ...layers.areas.editor, files: [] }, { files: [], opacity: 0.4, fit: 'cover', rotate: true, interval: 60 });
   assert.deepEqual(failures, [{ image: { url: `${origin}/missing.png` }, message: 'the server answered 404 Not Found' }]);
   assert.deepEqual(requests.sort(), ['/a.png', '/b.png', '/missing.png']);
   assert.deepEqual(readLayers(), layers);
@@ -87,8 +87,19 @@ test('while turned off the page gets no areas, and nothing is fetched or removed
   assert.ok(fs.existsSync(path.join(cacheDir, '0123456789abcdef.png')));
 });
 
+test('a short video is accepted by its bytes, and an MKV is not', async () => {
+  // The start of an MP4 (an ftyp box) and of a Matroska file.
+  const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from('ftypisom'), Buffer.alloc(12)]);
+  const name = store.saveFile(mp4, 'loop.mp4', 'mp4');
+  const { layers } = await cache.sync(stateWith({ editor: { images: [{ saved: name }] } }));
+  assert.match(layers.areas.editor.files[0], /\.mp4$/);
+  const { checkMedia } = requireFromRepo('extensions/background-images/src/cache.js');
+  assert.equal(await checkMedia(mp4), 'mp4');
+  await assert.rejects(checkMedia(Buffer.concat([Buffer.from('1a45dfa3a34286810142f7810142f2810442f381084282886d6174726f736b61', 'hex'), Buffer.alloc(16)])), /MP4, MOV or WebM/);
+});
+
 test('an image is checked by its bytes, not the server\'s content type', async () => {
-  await assert.rejects(cache.ensure({ url: `${origin}/page.html` }), /isn't a PNG, JPEG, GIF, WebP, AVIF or BMP image/);
+  await assert.rejects(cache.ensure({ url: `${origin}/page.html` }), /isn't a PNG, JPEG, GIF, WebP, AVIF or BMP image, or an MP4, MOV or WebM video/);
   assert.equal(fs.existsSync(cacheDir), false);
 });
 
@@ -96,5 +107,5 @@ test('imageUrlProblem asks for http(s) and keeps passwords out of the state', ()
   assert.equal(imageUrlProblem('https://img.example.com/a.jpg'), undefined);
   assert.match(imageUrlProblem('img.example.com/a.jpg'), /https:\/\//);
   assert.match(imageUrlProblem('file:///etc/passwd'), /https:\/\//);
-  assert.match(imageUrlProblem('https://neil:secret@img.example.com/a.jpg'), /upload/);
+  assert.match(imageUrlProblem('https://neil:secret@img.example.com/a.jpg'), /upload the file/);
 });

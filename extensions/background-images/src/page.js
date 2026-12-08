@@ -4,8 +4,9 @@
 //  - a page that hears of one saves it to localStorage, and the browser tells its other windows;
 //  - the page reads layers.json again when the tab or window comes back, which covers a change made
 //    in another browser or workspace while this one was in the background.
-// Nothing here runs on a timer, except one per rotating area (see layers.js).
-import { PANE_SOURCE } from './common.js';
+// Nothing here runs on a timer, except one per rotating area, and a playing video draws its frames
+// (see layers.js). A video this browser can't play is reported to the pane that last sent layers.
+import { PAGE_SOURCE, PANE_SOURCE } from './common.js';
 import { LAYERS_URL, createImageLayers } from './layers.js';
 import { joinStage } from '../../../shared/page/stage.js';
 import { isOwnPane } from '../../../shared/frames.js';
@@ -16,8 +17,19 @@ const STORAGE_KEY = 'background-images:layers';
 // layers.json is read again at most this often, however often focus comes back.
 const REFETCH_MS = 2000;
 
-const images = createImageLayers();
 const stage = joinStage('images');
+// The pane that last sent layers, and the video files this browser couldn't play. The page may find
+// one before any pane has sent layers (from the cached ones), so each pane that sends hears them all.
+let pane = null;
+const unplayable = new Set();
+const reportUnplayable = () => pane?.postMessage({ source: PAGE_SOURCE, unplayable: [...unplayable] }, '*');
+const images = createImageLayers({
+  onUnplayable: (file) => {
+    unplayable.add(file);
+    reportUnplayable();
+  },
+  stageHidden: stage.hidden,
+});
 let current = '';
 
 // Shows config, e.g. { opacity: 0.4, areas: { editor: { files: [...], fit: 'cover', ... } } }, if it is new.
@@ -27,7 +39,8 @@ function apply(config, save) {
   current = text;
   if (save) localStorage.setItem(STORAGE_KEY, text);
   const covered = images.update(config);
-  stage.update({ behind: covered.size > 0, covered });
+  // With See-through UI off the pictures are drawn over the UI, so the theme stays as it is.
+  stage.update({ behind: config.seeThrough !== false && covered.size > 0, covered });
 }
 
 let fetchedAt = 0;
@@ -62,5 +75,8 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) fetc
 window.addEventListener('message', (event) => {
   const message = event.data;
   if (message?.source !== PANE_SOURCE || !message.layers || !event.source || !isOwnPane(event.source, EXTENSION_ID)) return;
+  const newPane = pane !== event.source;
+  pane = event.source;
   apply(message.layers, true);
+  if (newPane && unplayable.size) reportUnplayable();
 });

@@ -125,6 +125,9 @@ export function loadPane(paneScript, pageSource = 'background-video-page') {
     sentToPage: () => toTop.filter((entry) => entry.message.action !== 'hello'),
     fromPage: (status = {}, source = top, origin = PAGE_ORIGIN) => onMessage({ data: { source: pageSource, url: '', duration: 0, ...status }, source, origin }),
     fromExtension: (message, source = host) => onMessage({ data: message, source, origin: 'https://webview.example' }),
+    // Any message event, e.g. raw({ data, source: top }).
+    raw: (event) => onMessage({ origin: PAGE_ORIGIN, ...event }),
+    top,
     // A timer set while another fires waits for the next tick, so time moves in small steps.
     advance(milliseconds) {
       for (let step = 0; step < milliseconds; step += 100) mock.timers.tick(Math.min(100, milliseconds - step));

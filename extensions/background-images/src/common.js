@@ -2,6 +2,8 @@
 
 // The pane tags what it sends the page, so the page can tell it apart from other messages.
 export const PANE_SOURCE = 'background-images-pane';
+// The page tags what it sends the pane, e.g. a video this browser can't play.
+export const PAGE_SOURCE = 'background-images-page';
 
 // The areas that can hold images, bottom layer first, with their names in the pane.
 export const AREAS = {
@@ -16,7 +18,10 @@ export const FITS = { cover: 'Cover (fill, crop edges)', contain: 'Contain (whol
 export const ROTATION_STOPS = [10, 30, 60, 120, 300, 600, 900, 1800, 3600];
 export const DEFAULT_ROTATION_SECONDS = 300;
 export const DEFAULT_OPACITY = 0.4;
-export const MAX_IMAGE_BYTES = 50 * 2 ** 20;
+export const MAX_FILE_BYTES = 50 * 2 ** 20;
+
+// An area can show short videos too, muted and looping, like an animated image.
+export const isVideoFile = (name) => /\.(mp4|m4v|mov|webm)$/i.test(name);
 
 // 45 → "45 s", 300 → "5 min", 3600 → "1 h".
 export function formatInterval(seconds) {

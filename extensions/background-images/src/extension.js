@@ -6,7 +6,7 @@ const { loadPane } = require('../../../shared/host/pane.js');
 const terminalClear = require('../../../shared/host/terminal-clear.js');
 const { AREAS, FITS, imageLabel } = require('./common.js');
 const { Store } = require('./store.js');
-const { ImageCache, checkImage, imageUrlProblem } = require('./cache.js');
+const { ImageCache, checkMedia, imageUrlProblem } = require('./cache.js');
 const { SavedImagesView } = require('./saved-view.js');
 
 const NAME = 'Background Images';
@@ -35,11 +35,11 @@ function activate(context) {
   const cache = new ImageCache(cacheDir, store);
   let state = store.read();
   // The last sync's result: the page's layers and the images that couldn't be fetched.
-  let synced = { layers: null, failures: [] };
+  let synced = { layers: null, failures: [], sources: {} };
   const savedView = new SavedImagesView(store, () => state);
 
   let view = null;
-  const postState = () => view?.webview.postMessage({ type: 'state', state, layers: synced.layers, failures: synced.failures });
+  const postState = () => view?.webview.postMessage({ type: 'state', state, layers: synced.layers, failures: synced.failures, sources: synced.sources });
 
   // Fetches what the state needs into the editor's image folder and sends the layers to this window's
   // page through the pane. Syncs run one at a time, so a second change waits for the first to finish.
@@ -111,7 +111,7 @@ function activate(context) {
     try {
       if (!Object.hasOwn(AREAS, area)) throw new Error('that area doesn\'t exist');
       const data = toBytes(bytes);
-      const saved = store.saveFile(data, name, await checkImage(data));
+      const saved = store.saveFile(data, name, await checkMedia(data));
       await change((next) => { next.areas[area].images.push({ saved }); });
       view?.webview.postMessage({ type: 'uploaded', name });
     } catch (error) {
@@ -122,13 +122,14 @@ function activate(context) {
   // The pane's controls, e.g. { action: 'remove', area: 'editor', index: 2 } or { action: 'enabled', value: false }.
   async function handlePaneChange({ action, area, value, index, url }) {
     if (action === 'enabled') return change((next) => { next.enabled = Boolean(value); });
-    if (action === 'opacity') return change((next) => { next.opacity = Number(value); });
+    if (action === 'seeThrough') return change((next) => { next.seeThrough = Boolean(value); });
     if (!Object.hasOwn(AREAS, area)) return undefined;
     if (action === 'add') return addUrl(url, area);
     if (action === 'save') return saveImage(area, Number(index));
     return change((next) => {
       const group = next.areas[area];
       if (action === 'remove') group.images.splice(Number(index), 1);
+      if (action === 'opacity') group.opacity = Number(value);
       if (action === 'fit' && Object.hasOwn(FITS, value)) group.fit = value;
       if (action === 'rotate') group.rotate = Boolean(value);
       if (action === 'interval') group.interval = Number(value);
@@ -161,10 +162,14 @@ function activate(context) {
   const register = (id, handler) => context.subscriptions.push(vscode.commands.registerCommand(id, (...args) => reportErrors(() => handler(...args))));
   register('backgroundImages.show', () => change((next) => { next.enabled = true; }));
   register('backgroundImages.hide', () => change((next) => { next.enabled = false; }));
+  // Ctrl+Alt+S runs Background Video's Toggle See-through UI when it is installed, which sets this
+  // to match; otherwise it runs toggleSeeThrough here.
+  register('backgroundImages.toggleSeeThrough', () => change((next) => { next.seeThrough = !next.seeThrough; }));
+  register('backgroundImages.setSeeThrough', (value) => change((next) => { next.seeThrough = Boolean(value); }));
   register('backgroundImages.addUrl', async () => {
     const url = await vscode.window.showInputBox({
       title: 'Add Background Image',
-      prompt: 'Image URL (PNG, JPEG, GIF, WebP, AVIF or BMP). To add a file from your computer, use Upload in the Background Images view.',
+      prompt: 'Image or short video URL (PNG, JPEG, GIF, WebP, AVIF, BMP, MP4, MOV or WebM). To add a file from your computer, use Upload in the Background Images view.',
       ignoreFocusOut: true,
       validateInput: imageUrlProblem,
     });
