@@ -216,10 +216,13 @@ test('Toggle See-through UI switches the setting and sets Background Images to m
 
   await state.registered['backgroundVideo.toggleSeeThrough']();
   assert.equal(state.config['backgroundVideo.seeThrough'], false);
-  assert.deepEqual(state.executed.at(-1), ['backgroundImages.setSeeThrough', false]);
+  assert.deepEqual(state.executed.at(-1), ['backgroundImages.setSeeThrough', false, { openPane: false }]);
   await state.registered['backgroundVideo.toggleSeeThrough']();
   assert.equal(state.config['backgroundVideo.seeThrough'], true);
-  assert.deepEqual(state.executed.at(-1), ['backgroundImages.setSeeThrough', true]);
+  assert.deepEqual(state.executed.at(-1), ['backgroundImages.setSeeThrough', true, { openPane: false }]);
+  // Background Images' pane stays closed; this window's page tells the images page to reload its layers.
+  assert.ok(!state.executed.some((args) => args[0] === 'backgroundImages.pane.focus'));
+  assert.ok(view.posted.some((message) => message.type === 'relay' && message.action === 'refreshImages'));
 });
 
 test('Show or Hide Pictures hides the video and the images while either shows, and otherwise shows both', async () => {
@@ -236,12 +239,12 @@ test('Show or Hide Pictures hides the video and the images while either shows, a
   state.commandResults['backgroundImages.isEnabled'] = true;
   await toggle();
   assert.equal(state.config['backgroundVideo.show'], false);
-  assert.deepEqual(state.executed.at(-1), ['backgroundImages.setEnabled', false]);
+  assert.deepEqual(state.executed.at(-1), ['backgroundImages.setEnabled', false, { openPane: false }]);
   // Nothing showing: show both.
   state.commandResults['backgroundImages.isEnabled'] = false;
   await toggle();
   assert.equal(state.config['backgroundVideo.show'], true);
-  assert.deepEqual(state.executed.at(-1), ['backgroundImages.setEnabled', true]);
+  assert.deepEqual(state.executed.at(-1), ['backgroundImages.setEnabled', true, { openPane: false }]);
   // Images turned off in their own pane, but a video plays: hide.
   await view.receive({ type: 'status', url: 'https://example.com/film.mkv', paused: false });
   await toggle();
@@ -249,5 +252,5 @@ test('Show or Hide Pictures hides the video and the images while either shows, a
   // With the video hidden and images off, the next press shows both.
   await toggle();
   assert.equal(state.config['backgroundVideo.show'], true);
-  assert.deepEqual(state.executed.at(-1), ['backgroundImages.setEnabled', true]);
+  assert.deepEqual(state.executed.at(-1), ['backgroundImages.setEnabled', true, { openPane: false }]);
 });

@@ -198,7 +198,7 @@ export function createImageLayers({ onUnplayable, onShown }) {
       layer.interval = Number(wanted.interval);
       if (filesChanged || currentChanged || timingChanged) schedule(layer);
       const behindZ = area === 'fullscreen' ? Z_INDEX.fullscreenImage : Z_INDEX.partImage;
-      Object.assign(layer.element.style, { zIndex: seeThrough ? behindZ : Z_INDEX.over, background: seeThrough ? '#000' : 'transparent' });
+      Object.assign(layer.element.style, { zIndex: seeThrough ? behindZ : Z_INDEX.overImage, background: seeThrough ? '#000' : 'transparent' });
       const opacity = String(wanted.opacity ?? 0.4);
       const objectFit = wanted.fit === 'contain' ? 'contain' : 'cover';
       for (const media of [layer.image, layer.canvas]) Object.assign(media.style, { opacity, objectFit });

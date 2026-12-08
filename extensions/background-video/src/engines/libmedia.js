@@ -109,6 +109,10 @@ export async function createPlayer({ url, authorization, area, signal, onError, 
   let qualityAtLastStats = null;
   const api = {
     surface,
+    get videoSize() {
+      const stats = player.getStats() ?? {};
+      return stats.width > 0 && stats.height > 0 ? { width: stats.width, height: stats.height } : null;
+    },
     get duration() { return Number(player.getDuration()) / 1000; },
     time: () => Number(player.currentTime) / 1000,
     get playing() { return state.playing; },

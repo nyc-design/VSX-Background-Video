@@ -14,8 +14,12 @@ const STAGE_VERSION = 4;
 const OLD_HIDDEN_KEY = 'background-view:hidden';
 
 // The layers behind the UI, bottom first: a full-window image, a part's image, then the video.
-// Over the UI, the video sits at OVER and the subtitles and labels at TOP.
-export const Z_INDEX = { fullscreenImage: '-3', partImage: '-2', video: '-1', over: '99998', top: '99999' };
+// Over the UI the order is the same: images at OVER_IMAGE, the video at OVER, then the subtitles and
+// labels at TOP. So a video at full opacity hides the images in its picture either way.
+export const Z_INDEX = { fullscreenImage: '-3', partImage: '-2', video: '-1', overImage: '99997', over: '99998', top: '99999' };
+// Background Video's page fires this on window after a shortcut changed Background Images' state,
+// so the images page reads layers.json without its pane having been opened.
+export const REFRESH_IMAGES_EVENT = 'background-view:refresh-images';
 
 function createStage(states) {
   try {

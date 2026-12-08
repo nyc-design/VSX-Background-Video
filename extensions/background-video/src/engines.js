@@ -5,6 +5,7 @@
 // and onChange is called whenever playback starts or stops, including at the end of the film.
 // The player it resolves to has:
 //   surface            the element showing the picture; player.js positions, sizes and stacks it
+//   videoSize          { width, height } of the picture once known, else null
 //   duration, time()   seconds
 //   playing, buffering, ended
 //   play(), pause()

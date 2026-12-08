@@ -35,6 +35,7 @@ export async function createPlayer({ url, authorization, audio, area, signal, on
   let followTimer = null;
   let audioTrackLabels = [];
   let duration = 0;
+  let videoSize = null;
 
   // The AudioContext time being heard at a performance.now() moment. Safari's currentTime moves in
   // coarse steps, so the offset between the two clocks is smoothed, and reset when it jumps.
@@ -192,6 +193,7 @@ export async function createPlayer({ url, authorization, audio, area, signal, on
 
   const api = {
     surface: canvas,
+    get videoSize() { return videoSize; },
     get duration() { return duration; },
     time,
     get playing() { return playback.playing; },
@@ -262,6 +264,7 @@ export async function createPlayer({ url, authorization, audio, area, signal, on
   try {
     const info = await openedPromise;
     duration = info.duration;
+    videoSize = info.videoSize;
     audioTrackLabels = info.audioTrackLabels;
   } catch (error) {
     api.dispose();

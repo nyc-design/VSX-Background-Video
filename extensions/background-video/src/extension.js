@@ -190,13 +190,20 @@ function activate(context) {
   register('backgroundVideo.nextAudioTrack', () => pane.relay('nextAudioTrack'));
   // The pane passes the new setting to this window's page, so it must be loaded.
   const ensurePane = async () => { if (!pane.isReady()) await vscode.commands.executeCommand('backgroundVideo.pane.focus'); };
+  // Sets one of Background Images' switches without opening its pane, which may never have been
+  // opened in this window: once layers.json is written, this window's page tells the images page.
+  const setImages = async (command, value) => {
+    const installed = await vscode.commands.executeCommand(command, value, { openPane: false }).then(() => true, () => false);
+    // Not awaited: the shortcut is done once the settings are saved.
+    if (installed) pane.relay('refreshImages').catch(() => {});
+  };
   // Ctrl+Alt+S. Background Images keeps its own See-through UI, which this sets to match, so one key
   // switches both. Its own Ctrl+Alt+S binding steps aside while backgroundVideo.active is set.
   register('backgroundVideo.toggleSeeThrough', async () => {
     const value = !settings().get('seeThrough', true);
     await settings().update('seeThrough', value, vscode.ConfigurationTarget.Global);
     await ensurePane();
-    await vscode.commands.executeCommand('backgroundImages.setSeeThrough', value).then(undefined, () => {});
+    await setImages('backgroundImages.setSeeThrough', value);
   });
   // Ctrl+Alt+H, the same way with Show video and Background Images' Show images. If any picture is
   // showing, both are hidden; otherwise both are shown. So the key always changes what's on screen,
@@ -206,7 +213,7 @@ function activate(context) {
     const value = !((videoOpen && settings().get('show', true)) || imagesShown);
     await settings().update('show', value, vscode.ConfigurationTarget.Global);
     await ensurePane();
-    await vscode.commands.executeCommand('backgroundImages.setEnabled', value).then(undefined, () => {});
+    await setImages('backgroundImages.setEnabled', value);
   });
   register('backgroundVideo.seek', async () => {
     const text = await vscode.window.showInputBox({

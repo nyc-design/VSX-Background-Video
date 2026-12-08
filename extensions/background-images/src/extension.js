@@ -65,17 +65,18 @@ function activate(context) {
 
   // Changing images after Remove from Editor puts the page script back. A change made from the Command
   // Palette or the Saved Images view reaches this window's page through the pane, so the pane is opened
-  // if it hasn't loaded yet; once loaded it stays loaded while hidden.
-  async function beforeChange() {
+  // if it hasn't loaded yet; once loaded it stays loaded while hidden. Background Video's shortcuts pass
+  // openPane false: its page tells this page to read layers.json instead (REFRESH_IMAGES_EVENT).
+  async function beforeChange({ openPane = true } = {}) {
     if (context.globalState.get(REMOVED_KEY)) {
       await context.globalState.update(REMOVED_KEY, false);
       workbench.installAndOfferReload(NAME, installOptions(context));
       await terminalClear.keepTerminalClear();
     }
-    if (!view) await vscode.commands.executeCommand('backgroundImages.pane.focus');
+    if (!view && openPane) await vscode.commands.executeCommand('backgroundImages.pane.focus');
   }
-  async function change(update) {
-    await beforeChange();
+  async function change(update, options) {
+    await beforeChange(options);
     await store.update(update);
     await sync();
   }
@@ -170,12 +171,12 @@ function activate(context) {
   // Ctrl+Alt+H runs Background Video's Show or Hide Pictures when it is installed, which reads and
   // sets this with isEnabled and setEnabled; otherwise it runs toggle here.
   register('backgroundImages.toggle', () => change((next) => { next.enabled = !next.enabled; }));
-  register('backgroundImages.setEnabled', (value) => change((next) => { next.enabled = Boolean(value); }));
+  register('backgroundImages.setEnabled', (value, options) => change((next) => { next.enabled = Boolean(value); }, options));
   register('backgroundImages.isEnabled', () => store.read().enabled);
   // Ctrl+Alt+S runs Background Video's Toggle See-through UI when it is installed, which sets this
   // to match; otherwise it runs toggleSeeThrough here.
   register('backgroundImages.toggleSeeThrough', () => change((next) => { next.seeThrough = !next.seeThrough; }));
-  register('backgroundImages.setSeeThrough', (value) => change((next) => { next.seeThrough = Boolean(value); }));
+  register('backgroundImages.setSeeThrough', (value, options) => change((next) => { next.seeThrough = Boolean(value); }, options));
   register('backgroundImages.addUrl', async () => {
     const url = await vscode.window.showInputBox({
       title: 'Add Background Image',

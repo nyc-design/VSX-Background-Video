@@ -8,7 +8,7 @@
 // (see layers.js). A video this browser can't play is reported to the pane that last sent layers.
 import { PAGE_SOURCE, PANE_SOURCE } from './common.js';
 import { LAYERS_URL, createImageLayers } from './layers.js';
-import { joinStage } from '../../../shared/page/stage.js';
+import { REFRESH_IMAGES_EVENT, joinStage } from '../../../shared/page/stage.js';
 import { isOwnPane } from '../../../shared/frames.js';
 
 // The workbench gives each webview host iframe a URL with ?extensionId=<this id> (set by build.mjs).
@@ -49,8 +49,8 @@ function apply(config, save) {
 }
 
 let fetchedAt = 0;
-function fetchLayers() {
-  if (Date.now() - fetchedAt < REFETCH_MS) return;
+function fetchLayers({ force = false } = {}) {
+  if (!force && Date.now() - fetchedAt < REFETCH_MS) return;
   fetchedAt = Date.now();
   fetch(LAYERS_URL, { cache: 'no-cache' })
     .then((response) => (response.ok ? response.json() : null))
@@ -74,7 +74,8 @@ window.addEventListener('storage', (event) => {
     // Ignore a malformed value.
   }
 });
-window.addEventListener('focus', fetchLayers);
+window.addEventListener('focus', () => fetchLayers());
+window.addEventListener(REFRESH_IMAGES_EVENT, () => fetchLayers({ force: true }));
 document.addEventListener('visibilitychange', () => { if (!document.hidden) fetchLayers(); });
 // The layers hold file names and display values only, so any of this extension's panes may send them.
 window.addEventListener('message', (event) => {

@@ -510,6 +510,7 @@ export async function createPlayer({ url, authorization, signal, onError, onChan
 
   const api = {
     surface: video,
+    get videoSize() { return video.videoWidth ? { width: video.videoWidth, height: video.videoHeight } : null; },
     get duration() { return duration(); },
     // The worker shifts every timestamp by info.shift so none is negative; the page sees file time.
     time() { return Math.max(0, video.currentTime - shift()); },

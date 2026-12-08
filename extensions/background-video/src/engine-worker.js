@@ -85,6 +85,7 @@ async function open({ url, authorization, canvas, area }) {
     type: 'opened',
     duration,
     videoCodec: videoTrack.codec,
+    videoSize: { width: videoTrack.displayWidth, height: videoTrack.displayHeight },
     audioTrackLabels: audioTracks.map((track, index) => `${index + 1}. ${track.codec} ${track.numberOfChannels}ch ${track.languageCode ?? ''}`.trim()),
   });
 }

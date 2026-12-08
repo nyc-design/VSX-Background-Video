@@ -157,6 +157,18 @@ test('Show images can be toggled, set and read by Background Video', async () =>
   assert.equal(await state.registered['backgroundImages.isEnabled'](), true);
 });
 
+test('Background Video\'s shortcuts change images without opening a pane this window never loaded', async () => {
+  extension.activate(context);
+  await state.registered['backgroundImages.setEnabled'](false, { openPane: false });
+  await state.registered['backgroundImages.setSeeThrough'](false, { openPane: false });
+  assert.equal(storedState().enabled, false);
+  assert.equal(storedState().seeThrough, false);
+  assert.ok(!state.executed.some((args) => args[0] === 'backgroundImages.pane.focus'));
+  // A change from the Command Palette still opens it, so it reaches this window's page.
+  await state.registered['backgroundImages.setEnabled'](true);
+  assert.ok(state.executed.some((args) => args[0] === 'backgroundImages.pane.focus'));
+});
+
 test('the pane picks the image an area shows, and removing one above it keeps it', async () => {
   const pane = await activateWithPane();
   for (const name of ['one.png', 'two.png', 'three.png']) await pane.send({ type: 'upload', area: 'editor', name, bytes: new Uint8Array(PNG) });

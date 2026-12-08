@@ -9,7 +9,7 @@
 // With no video open, or a paused one, nothing here runs: no timer, no animation frame, no
 // observer, and the AudioContext (if any) is suspended. Only message and storage listeners wait.
 import { matchesShortcut, parseShortcut } from '../../../shared/page/shortcuts.js';
-import { Z_INDEX, joinStage } from '../../../shared/page/stage.js';
+import { REFRESH_IMAGES_EVENT, Z_INDEX, joinStage } from '../../../shared/page/stage.js';
 import { areaRect, createAreaWatcher } from '../../../shared/page/areas.js';
 import { isOwnPane } from '../../../shared/frames.js';
 import { DISPLAY_KEYS, PAGE_SOURCE, PANE_SOURCE, SKIP_BACK_SECONDS, SKIP_FORWARD_SECONDS, formatTime, withoutCredentials } from './common.js';
@@ -191,13 +191,26 @@ const videoRect = () => areaRect(view.area) ?? areaRect('fullscreen');
 // Positions the picture over the editor part or the whole window, and the label in that area's corner.
 // Styles are only written when the area moved, so an unchanged layout costs no restyle.
 let laidOut = '';
+let laidOutWithSize = false;
 function layout() {
   const rect = videoRect();
-  const key = `${rect.left},${rect.top},${rect.width},${rect.height},${view.fit}`;
+  const size = player?.videoSize;
+  const key = `${rect.left},${rect.top},${rect.width},${rect.height},${view.fit},${size?.width}x${size?.height}`;
   if (key === laidOut) return;
   laidOut = key;
+  laidOutWithSize = Boolean(size);
   player?.resize({ rect, fit: view.fit });
-  for (const surface of [videoBacking, ...surfaces()]) Object.assign(surface.style, { left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px` });
+  const place = (element, { left, top, width, height }) => Object.assign(element.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
+  for (const surface of surfaces()) place(surface, rect);
+  // The backing covers only the picture, so with fit "contain" the bars beside it show the theme or
+  // a background image, as they do over the UI. Until the size is known it covers the whole area.
+  const scale = size && view.fit === 'contain' ? Math.min(rect.width / size.width, rect.height / size.height) : 0;
+  place(videoBacking, scale ? {
+    left: rect.left + (rect.width - size.width * scale) / 2,
+    top: rect.top + (rect.height - size.height * scale) / 2,
+    width: size.width * scale,
+    height: size.height * scale,
+  } : rect);
   Object.assign(label.style, { right: `${window.innerWidth - rect.left - rect.width + 12}px`, bottom: `${window.innerHeight - rect.top - rect.height + 12}px` });
   Object.assign(subtitleBox.style, {
     left: `${rect.left + rect.width * 0.1}px`,
@@ -241,7 +254,11 @@ const savePosition = () => {
   if (player && session.url) localStorage.setItem(positionKey(session.url), String(player.time()));
 };
 // The pane's clock and the saved position follow the film while it plays.
-const runStatusClock = intervalWhile(STATUS_MS, () => sendStatus());
+const runStatusClock = intervalWhile(STATUS_MS, () => {
+  // An engine may learn the picture's size only once it plays (e.g. a <video> after its metadata).
+  if (!laidOutWithSize) layout();
+  sendStatus();
+});
 const runPositionSaver = intervalWhile(SAVE_POSITION_MS, savePosition);
 const runSubtitles = intervalWhile(SUBTITLE_MS, showSubtitles);
 const runStats = intervalWhile(STATS_MS, () => showStats());
@@ -274,6 +291,7 @@ function playbackChanged() {
     saveSession();
     syncPlayback();
   }
+  layout();
   updateTimers();
   sendStatus();
 }
@@ -416,6 +434,7 @@ function openUrl(url, authorization) {
 async function runCommand(type, value) {
   if (type === 'open') return openUrl(String(value?.url ?? ''), String(value?.authorization ?? ''));
   if (type === 'close') return openUrl('', '');
+  if (type === 'refreshImages') return void window.dispatchEvent(new Event(REFRESH_IMAGES_EVENT));
   if (!player) return;
   if (type === 'paused') setPaused(Boolean(value));
   if (type === 'togglePlay') setPaused(!session.paused);
