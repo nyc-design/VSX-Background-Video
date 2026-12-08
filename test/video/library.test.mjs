@@ -1,5 +1,8 @@
-import { beforeEach, test } from 'node:test';
+import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { requireFromRepo, resetState, secrets, state } from '../support/fake-vscode.mjs';
 
 const { Library, sourceFor, sourceUrlProblem } = requireFromRepo('extensions/background-video/src/library.js');
@@ -7,11 +10,19 @@ const { Library, sourceFor, sourceUrlProblem } = requireFromRepo('extensions/bac
 const MEDIA = { name: 'dav.example.com', url: 'https://dav.example.com/media', username: 'neil' };
 const MEDIA_KEY = 'webdav:neil@https://dav.example.com/media';
 
+let storage;
 let library;
+const libraryFile = () => path.join(storage, 'library.json');
+const saved = () => JSON.parse(fs.readFileSync(libraryFile(), 'utf8')).sources;
+// Writes library.json as another workspace would, e.g. [{ ...MEDIA, password: 'good' }].
+const writeSaved = (sources) => fs.writeFileSync(libraryFile(), JSON.stringify({ sources }));
+const newLibrary = () => new Library({ secrets, globalStorageUri: { fsPath: storage } });
 beforeEach(() => {
   resetState();
-  library = new Library({ secrets });
+  storage = fs.mkdtempSync(path.join(os.tmpdir(), 'library-'));
+  library = newLibrary();
 });
+afterEach(() => fs.rmSync(storage, { recursive: true, force: true }));
 
 test('sourceFor matches only the same origin and a folder under the source path', () => {
   const sources = [MEDIA];
@@ -33,8 +44,7 @@ test('sourceFor prefers the most specific source', () => {
 });
 
 test('authorizationFor sends a source\'s credentials only to that source', async () => {
-  state.config['backgroundVideo.webdavSources'] = [MEDIA];
-  state.secrets.set(MEDIA_KEY, 'secret');
+  writeSaved([{ ...MEDIA, password: 'secret' }]);
   const expected = `Basic ${Buffer.from('neil:secret').toString('base64')}`;
   assert.equal(await library.authorizationFor('https://dav.example.com/media/a.mkv'), expected);
   assert.equal(await library.authorizationFor('https://dav.example.com.evil.net/media/a.mkv'), '');
@@ -47,9 +57,20 @@ test('sourceUrlProblem asks for credentials separately', () => {
   assert.match(sourceUrlProblem('dav.example.com'), /http\(s\)/);
 });
 
+test('a source is saved with its password in library.json, readable only by its owner', async () => {
+  state.inputs = [MEDIA.url, 'neil', 'good'];
+  await library.addSource();
+  assert.deepEqual(saved(), [{ name: 'dav.example.com', url: MEDIA.url, username: 'neil', password: 'good' }]);
+  assert.equal(fs.statSync(libraryFile()).mode & 0o777, 0o600);
+  // The tree gets the source without its password.
+  assert.deepEqual(library.sources(), [MEDIA]);
+  // Another workspace reads the same folder.
+  assert.equal(await newLibrary().authorizationFor(`${MEDIA.url}/a.mkv`), `Basic ${Buffer.from('neil:good').toString('base64')}`);
+  assert.deepEqual(state.secrets, new Map());
+});
+
 test('a password the user backs out of leaves the saved one in place', async () => {
-  state.config['backgroundVideo.webdavSources'] = [MEDIA];
-  state.secrets.set(MEDIA_KEY, 'good');
+  writeSaved([{ ...MEDIA, password: 'good' }]);
   state.inputs = [MEDIA.url, 'neil', 'wrong'];
   state.listingFails = true;
   state.warningChoice = undefined;
@@ -57,43 +78,68 @@ test('a password the user backs out of leaves the saved one in place', async () 
   await library.addSource();
 
   assert.equal(state.warnings.length, 1);
-  assert.equal(state.secrets.get(MEDIA_KEY), 'good');
-  assert.deepEqual(state.config['backgroundVideo.webdavSources'], [MEDIA]);
-  // The listing tried the new password from memory.
+  assert.deepEqual(saved(), [{ ...MEDIA, password: 'good' }]);
+  // The listing tried the new password first.
   assert.deepEqual(state.listings[0].credentials, { username: 'neil', password: 'wrong' });
 });
 
-test('Add Anyway keeps the new password and drops the old user\'s', async () => {
-  state.config['backgroundVideo.webdavSources'] = [MEDIA];
-  state.secrets.set(MEDIA_KEY, 'good');
+test('Add Anyway replaces the source, its user and its password', async () => {
+  writeSaved([{ ...MEDIA, password: 'good' }]);
   state.inputs = [MEDIA.url, 'other', 'new'];
   state.listingFails = true;
   state.warningChoice = 'Add Anyway';
 
   await library.addSource();
 
-  assert.equal(state.secrets.get('webdav:other@https://dav.example.com/media'), 'new');
-  assert.equal(state.secrets.has(MEDIA_KEY), false);
-  assert.deepEqual(state.config['backgroundVideo.webdavSources'].map((source) => source.username), ['other']);
-});
-
-test('a settings write that fails leaves the saved password in place', async () => {
-  state.config['backgroundVideo.webdavSources'] = [MEDIA];
-  state.secrets.set(MEDIA_KEY, 'good');
-  state.inputs = [MEDIA.url, 'neil', 'new'];
-  state.failConfigUpdate = true;
-
-  await assert.rejects(library.addSource(), /Unable to write/);
-  assert.equal(state.secrets.get(MEDIA_KEY), 'good');
+  assert.deepEqual(saved(), [{ ...MEDIA, username: 'other', password: 'new' }]);
 });
 
 test('an empty password replaces the saved one instead of keeping it', async () => {
-  state.config['backgroundVideo.webdavSources'] = [MEDIA];
-  state.secrets.set(MEDIA_KEY, 'old');
+  writeSaved([{ ...MEDIA, password: 'old' }]);
   state.inputs = [MEDIA.url, 'neil', ''];
 
   await library.addSource();
 
-  assert.equal(state.secrets.has(MEDIA_KEY), false);
+  assert.deepEqual(saved(), [MEDIA]);
   assert.deepEqual(state.listings[0].credentials, { username: 'neil', password: '' });
+});
+
+test('Remove Source drops the source and its password', async () => {
+  const other = { name: 'other', url: 'https://other.example.com/' };
+  writeSaved([{ ...MEDIA, password: 'good' }, other]);
+  await library.removeSource({ source: MEDIA });
+  assert.deepEqual(saved(), [other]);
+});
+
+test('sources in settings from earlier versions move into library.json with their passwords', async () => {
+  const other = { name: 'other', url: 'https://other.example.com/' };
+  state.config['backgroundVideo.webdavSources'] = [MEDIA, other];
+  state.secrets.set(MEDIA_KEY, 'secret');
+  // Another workspace moved MEDIA already, with a newer password, which stays.
+  writeSaved([{ ...MEDIA, password: 'newer' }]);
+
+  await library.importSettings();
+
+  assert.deepEqual(saved(), [{ ...MEDIA, password: 'newer' }, other]);
+  assert.equal(state.config['backgroundVideo.webdavSources'], undefined);
+  assert.equal(state.secrets.has(MEDIA_KEY), false);
+
+  state.config['backgroundVideo.webdavSources'] = [MEDIA];
+  state.secrets.set(MEDIA_KEY, 'secret');
+  fs.rmSync(libraryFile());
+  await library.importSettings();
+  assert.deepEqual(saved(), [{ ...MEDIA, password: 'secret' }]);
+});
+
+test('a change another workspace makes to library.json refreshes the tree', async () => {
+  let refreshed = 0;
+  library.onDidChangeTreeData(() => { refreshed += 1; });
+  const watcher = library.watch();
+  try {
+    writeSaved([MEDIA]);
+    for (let waited = 0; waited < 2000 && !refreshed; waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.ok(refreshed > 0);
+  } finally {
+    watcher.dispose();
+  }
 });

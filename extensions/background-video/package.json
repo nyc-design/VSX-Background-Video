@@ -2,7 +2,7 @@
   "name": "background-video",
   "displayName": "Background Video",
   "description": "Plays a video (including MKV) behind the editor in code-server and VS Code Web, with each window playing its own.",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "icon": "media/logo.png",
   "publisher": "nyc-design",
   "license": "MIT",
@@ -263,7 +263,8 @@
               "url"
             ]
           },
-          "markdownDescription": "WebDAV servers shown in the Library view. Add them with **Background Video: Add WebDAV Source**; passwords are kept in the editor's secret storage, not here."
+          "markdownDescription": "Only read to move older sources into the Library, which every workspace now shares.",
+          "markdownDeprecationMessage": "The Library now keeps its sources itself and moves any listed here into it. Add sources with **Background Video: Add WebDAV Source**."
         },
         "backgroundVideo.volume": {
           "type": "number",

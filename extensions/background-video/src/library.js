@@ -1,10 +1,18 @@
 // The Library view: a native tree of WebDAV sources. Listing runs in the extension
 // host, so it needs no CORS. Clicking a video plays it in the browser.
+// The sources and their passwords are kept in library.json in the extension's global storage, which a
+// Coder workspace shares with every other workspace. Neither settings.json nor the editor's secret
+// storage is shared: code-server keeps secrets in the browser, sealed with a key of the workspace's own.
 const vscode = require('vscode');
+const fs = require('node:fs');
+const path = require('node:path');
 const { createClient } = require('webdav');
+const { writeAtomically } = require('../../../shared/host/files.js');
 
 const VIDEO_FILE = /\.(mkv|mp4|m4v|mov|webm)$/i;
+const LIBRARY_FILE = 'library.json';
 const settings = () => vscode.workspace.getConfiguration('backgroundVideo');
+// Where versions up to 0.10 kept a source's password, next to backgroundVideo.webdavSources in settings.
 const secretKey = (source) => `webdav:${source.username ?? ''}@${source.url}`;
 
 // The source whose folder holds url: same scheme, host and port, and a path under the
@@ -33,7 +41,7 @@ function sourceFor(sources, url) {
 }
 
 // undefined when url can be a WebDAV source, otherwise why not. The user name and
-// password are asked for separately, so they go to secret storage rather than settings.
+// password are asked for separately, so they never show in the URL.
 function sourceUrlProblem(url) {
   let parsed;
   try {
@@ -56,12 +64,64 @@ function fileUrl(source, filename) {
 class Library {
   constructor(context) {
     this.context = context;
+    this.directory = context.globalStorageUri.fsPath;
+    this.file = path.join(this.directory, LIBRARY_FILE);
     this.changed = new vscode.EventEmitter();
     this.onDidChangeTreeData = this.changed.event;
   }
 
+  // The saved sources with their passwords, e.g. [{ name, url, username, password }].
+  saved() {
+    try {
+      const { sources } = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+      return Array.isArray(sources) ? sources : [];
+    } catch {
+      return [];
+    }
+  }
+
+  // Only the owner can read the file, because it holds the passwords.
+  save(sources) {
+    fs.mkdirSync(this.directory, { recursive: true });
+    writeAtomically(this.file, `${JSON.stringify({ sources }, null, 2)}\n`, 0o600);
+    this.refresh();
+  }
+
+  // The sources without their passwords, for the tree and for matching URLs.
   sources() {
-    return settings().get('webdavSources', []);
+    return this.saved().map(({ password, ...source }) => source);
+  }
+
+  // Moves sources from backgroundVideo.webdavSources and their passwords from secret storage into
+  // library.json, where every workspace sees them. A source already in library.json is kept as it is.
+  async importSettings() {
+    const old = settings().get('webdavSources', []);
+    if (!old.length) return;
+    const saved = this.saved();
+    const known = new Set(saved.map((source) => source.url));
+    const added = [];
+    for (const source of old) {
+      if (known.has(source.url)) continue;
+      const password = source.username ? await this.context.secrets.get(secretKey(source)) : undefined;
+      added.push({ ...source, password: password || undefined });
+    }
+    if (added.length) this.save([...saved, ...added]);
+    await settings().update('webdavSources', undefined, vscode.ConfigurationTarget.Global);
+    for (const source of old) await this.context.secrets.delete(secretKey(source));
+  }
+
+  // Refreshes the tree when another window or workspace changes library.json. Returns a disposable.
+  watch() {
+    fs.mkdirSync(this.directory, { recursive: true });
+    let timer = null;
+    const watcher = fs.watch(this.directory, (event, name) => {
+      if (name !== LIBRARY_FILE) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => this.refresh(), 100);
+    });
+    // The extension's subscriptions close the watcher; on its own it doesn't keep a process (a test run) alive.
+    watcher.unref();
+    return { dispose: () => { clearTimeout(timer); watcher.close(); } };
   }
 
   refresh() {
@@ -70,7 +130,7 @@ class Library {
 
   async credentials(source) {
     if (!source.username) return null;
-    return { username: source.username, password: (await this.context.secrets.get(secretKey(source))) ?? '' };
+    return { username: source.username, password: this.saved().find((saved) => saved.url === source.url)?.password ?? '' };
   }
 
   // The Basic auth header the player needs for a URL under one of the sources, or ''.
@@ -149,7 +209,7 @@ class Library {
       if (password === undefined) return;
     }
     const source = { name: new URL(url.trim()).host, url: url.trim(), username: username || undefined };
-    // The new password is tried from memory and stored only once the source is kept, so a
+    // The new password is tried first and saved only once the source is kept, so a
     // wrong password the user backs out of doesn't replace the working one already saved.
     const credentials = source.username ? { username: source.username, password } : null;
     try {
@@ -158,25 +218,13 @@ class Library {
       const choice = await vscode.window.showWarningMessage(`Couldn't list ${source.url}: ${error.message}`, 'Add Anyway');
       if (choice !== 'Add Anyway') return;
     }
-    // Settings go first: VS Code refuses the write while settings.json has a syntax error,
-    // and then the saved password must stay the one the saved source uses.
-    const replaced = this.sources().filter((existing) => existing.url === source.url);
-    await settings().update('webdavSources', [...this.sources().filter((existing) => existing.url !== source.url), source], vscode.ConfigurationTarget.Global);
-    if (password) await this.context.secrets.store(secretKey(source), password);
-    else await this.context.secrets.delete(secretKey(source));
-    for (const old of replaced) {
-      if (secretKey(old) !== secretKey(source)) await this.context.secrets.delete(secretKey(old));
-    }
-    this.refresh();
+    this.save([...this.saved().filter((existing) => existing.url !== source.url), { ...source, password: password || undefined }]);
   }
 
   async removeSource(node) {
     const source = node?.source;
     if (!source) return;
-    // Settings go first, as in addSource: if VS Code refuses the write, the source and its password both stay.
-    await settings().update('webdavSources', this.sources().filter((existing) => existing.url !== source.url), vscode.ConfigurationTarget.Global);
-    await this.context.secrets.delete(secretKey(source));
-    this.refresh();
+    this.save(this.saved().filter((existing) => existing.url !== source.url));
   }
 }
 
