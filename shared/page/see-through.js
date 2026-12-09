@@ -71,6 +71,18 @@ function keptVariables(custom) {
   return new Set(custom.filter((key) => key in KEPT_PART_COLORS || !SURFACES.includes(key)).map(variableOf));
 }
 
+// A theme color at OVERLAY_PERCENT of its opacity, e.g. '#252526' → '#25252699'. Hex keeps the computed
+// color rgba(), which webviews parse: Mermaid's preview theme drops color-mix()'s color(srgb …) and
+// falls back to cream nodes. Theme colors are hex; anything else is mixed by the browser.
+function overlayColor(value) {
+  const hex = /^#([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.exec(value)?.[1];
+  if (!hex) return `color-mix(in srgb, ${value} ${OVERLAY_PERCENT}%, transparent)`;
+  const digits = hex.length <= 4 ? [...hex].map((digit) => digit + digit).join('') : hex;
+  const alpha = digits.length === 8 ? parseInt(digits.slice(6), 16) : 255;
+  const scaled = Math.round((alpha * OVERLAY_PERCENT) / 100).toString(16).padStart(2, '0');
+  return `#${digits.slice(0, 6)}${scaled}`;
+}
+
 // The overriding declarations for a theme's variables, given as [name, value] pairs. kept holds the
 // variables to leave as they are (keptVariables).
 export function seeThroughDeclarations(variables, kept = new Set()) {
@@ -78,7 +90,7 @@ export function seeThroughDeclarations(variables, kept = new Set()) {
   for (const name of SURFACE_VARIABLES) if (!kept.has(name)) declarations.push(`${name}: transparent !important;`);
   for (const [name, value] of variables) {
     if (!/background/i.test(name) || SURFACE_VARIABLES.has(name) || name in FIXED_VARIABLES || kept.has(name)) continue;
-    declarations.push(`${name}: color-mix(in srgb, ${value} ${OVERLAY_PERCENT}%, transparent) !important;`);
+    declarations.push(`${name}: ${overlayColor(value)} !important;`);
   }
   for (const [name, value] of Object.entries(FIXED_VARIABLES)) if (!kept.has(name)) declarations.push(`${name}: ${value} !important;`);
   return declarations.join('');

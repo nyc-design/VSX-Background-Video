@@ -2,7 +2,7 @@
   "name": "background-images",
   "displayName": "Background Images",
   "description": "Shows images, or rotates through them, behind any part of the editor in code-server and VS Code Web. Every window and workspace shows the same images.",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "icon": "media/logo.png",
   "publisher": "nyc-design",
   "license": "MIT",
