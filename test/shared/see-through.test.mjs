@@ -8,9 +8,16 @@ test('see-through clears the shell, keeps overlays at 60% and leaves other color
     ['--vscode-menu-background', '#252526'],
     ['--vscode-editor-foreground', '#d4d4d4'],
     ['--vscode-tab-activeBackground', '#000000'],
+    ['--vscode-editorWidget-background', '#25252680'],
+    ['--vscode-input-background', '#fff'],
+    ['--vscode-list-hoverBackground', 'rgb(1, 2, 3)'],
   ]);
   assert.match(css, /--vscode-editor-background: transparent !important;/);
-  assert.match(css, /--vscode-menu-background: color-mix\(in srgb, #252526 60%, transparent\) !important;/);
+  // Hex, not color-mix(): webviews such as Mermaid's preview parse the computed rgba() color.
+  assert.match(css, /--vscode-menu-background: #25252699 !important;/);
+  assert.match(css, /--vscode-editorWidget-background: #2525264d !important;/);
+  assert.match(css, /--vscode-input-background: #ffffff99 !important;/);
+  assert.match(css, /--vscode-list-hoverBackground: color-mix\(in srgb, rgb\(1, 2, 3\) 60%, transparent\) !important;/);
   assert.doesNotMatch(css, /--vscode-editor-foreground/);
   // Fixed colors replace the theme's, once.
   assert.equal(css.match(/--vscode-tab-activeBackground:/g).length, 1);
