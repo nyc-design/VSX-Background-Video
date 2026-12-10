@@ -82,10 +82,15 @@ function keptVariables(custom) {
   return new Set(custom.filter((key) => key in KEPT_PART_COLORS || !SURFACES.includes(key)).map(variableOf));
 }
 
-// A theme color at OVERLAY_PERCENT of its opacity, e.g. '#252526' → '#25252699'. Hex keeps the computed
-// color rgba(), which webviews parse: Mermaid's preview theme drops color-mix()'s color(srgb …) and
-// falls back to cream nodes. Theme colors are hex; anything else is mixed by the browser.
+// VS Code writes a theme color that isn't opaque as rgba(), e.g. '#111111ef' as 'rgba(17, 17, 17, 0.94)'.
+const RGB_COLOR = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)$/i;
+
+// A theme color at OVERLAY_PERCENT of its opacity, e.g. '#252526' → '#25252699'. Hex and rgba() keep the
+// computed color rgba(), which webviews parse: Mermaid's preview theme drops color-mix()'s color(srgb …)
+// and falls back to cream nodes. Any other form is mixed by the browser.
 function overlayColor(value) {
+  const rgb = RGB_COLOR.exec(value);
+  if (rgb) return `rgba(${rgb[1]}, ${rgb[2]}, ${rgb[3]}, ${Number((Number(rgb[4] ?? 1) * OVERLAY_PERCENT / 100).toFixed(3))})`;
   const hex = /^#([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.exec(value)?.[1];
   if (!hex) return `color-mix(in srgb, ${value} ${OVERLAY_PERCENT}%, transparent)`;
   const digits = hex.length <= 4 ? [...hex].map((digit) => digit + digit).join('') : hex;
