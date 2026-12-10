@@ -63,6 +63,14 @@ const KEPT_PART_COLORS = {
   'statusBar.background': '.part.statusbar',
   'activityBar.background': '.part.activitybar',
 };
+// The tab strips of the editor, the side bars and the panel. The editor paints a strip from one variable
+// and the selected tab from another, and writes both with the theme's opaque colors, not as --vscode-*
+// variables. A strip keeps the theme's tab-strip color at OVERLAY_PERCENT, and the selected tab its
+// part's own color at OVERLAY_PERCENT on top of that, so the selected tab still stands out.
+const TAB_STRIP_VARIABLE = '--modern-ui-connected-tab-strip-background';
+const TAB_STRIP_COLOR = 'editorGroupHeader.tabsBackground';
+const SELECTED_TAB_VARIABLE = '--modern-ui-connected-tab-surface';
+const SELECTED_TAB_COLORS = { editor: 'editor.background', sidebar: 'sideBar.background', auxiliarybar: 'sideBar.background', panel: 'panel.background' };
 const CURRENT_LINE_COLORS = ['editor.lineHighlightBackground', 'editor.lineHighlightBorder'];
 const variableOf = (key) => `--vscode-${key.replace(/\./g, '-')}`;
 const SURFACE_VARIABLES = new Set(SURFACES.map(variableOf));
@@ -97,6 +105,18 @@ export function seeThroughDeclarations(variables, kept = new Set()) {
   }
   for (const [name, value] of Object.entries(FIXED_VARIABLES)) if (!kept.has(name)) declarations.push(`${name}: ${value} !important;`);
   return declarations.join('');
+}
+
+// The rules for the tab strips (see TAB_STRIP_VARIABLE), given the theme's variables, the covered
+// areas' roots and the parts they reach, e.g. ['sidebar'] or every part for a full-window picture.
+function tabStripRules(variables, roots, parts) {
+  const theme = new Map(variables);
+  const strip = theme.get(variableOf(TAB_STRIP_COLOR));
+  const selected = parts.flatMap((part) => {
+    const color = theme.get(variableOf(SELECTED_TAB_COLORS[part]));
+    return color ? [`${partSelector(part)} { ${SELECTED_TAB_VARIABLE}: ${overlayColor(color)} !important; }`] : [];
+  });
+  return [...(strip ? [`${roots.join(',\n')} { ${TAB_STRIP_VARIABLE}: ${overlayColor(strip)} !important; }`] : []), ...selected];
 }
 
 // A webview may use a cleared surface as a text color: V-NOC's tooltip is the editor's foreground with
@@ -186,7 +206,9 @@ const AREA_BACKGROUNDS = [
   '.monaco-editor .inputarea.ime-input',
   '.xterm .xterm-viewport',
 ];
-const EDITOR_TITLE = ['.title', '.title .tabs-and-actions-container', '.title .tab', '.title .tab-fill'];
+const EDITOR_TITLE = ['.title', '.title .tab', '.title .tab-fill'];
+// The editor's tab strip, which VS Code paints inline. An editor without the strip variable has it cleared.
+const EDITOR_TAB_STRIP = '.title .tabs-and-actions-container';
 // Widgets VS Code paints with a theme color's value rather than its variable. Each is pointed back at
 // its variable, which the see-through declarations have already rewritten.
 const INLINE_PAINTS = { '.terminal.xterm': 'terminal.background', '.xterm .xterm-scrollable-element': 'terminal.background' };
@@ -229,9 +251,13 @@ export function seeThroughRules(variables, covered, owner, custom = []) {
     `${cleared.join(',\n')} { background-color: transparent !important; }`,
     // More specific than the cleared parts, so a kept strip color wins.
     ...Object.entries(KEPT_PART_COLORS).filter(([key]) => custom.includes(key)).map(([key, part]) => `.monaco-workbench ${part} { background-color: var(${variableOf(key)}) !important; }`),
+    ...tabStripRules(variables, roots, Object.keys(SELECTED_TAB_COLORS).filter((part) => fullscreen || covered.has(part))),
     ...paint(INLINE_PAINTS),
     ...(fullscreen ? paint(WINDOW_INLINE_PAINTS) : []),
-    ...(editorCovered ? [`${partSelector('editor')} .title .tab.active { background-color: var(${variableOf('tab.activeBackground')}) !important; }`] : []),
+    ...(editorCovered ? [
+      `${partSelector('editor')} ${EDITOR_TAB_STRIP} { background-color: var(${TAB_STRIP_VARIABLE}, transparent) !important; }`,
+      `${partSelector('editor')} .title .tab.active { background-color: var(${SELECTED_TAB_VARIABLE}, var(${variableOf('tab.activeBackground')})) !important; }`,
+    ] : []),
     ...(CURRENT_LINE_COLORS.some((key) => custom.includes(key)) ? [] : [`${under(['.monaco-editor .view-overlays .current-line', '.monaco-editor .margin-view-overlays .current-line']).join(',\n')} { background-color: #ffffff12 !important; }`]),
     ...KEYED_CANVASES.map(({ name, selectors }) => `${under(selectors).join(',\n')} { filter: url(#${filterId(owner, name)}); }`),
   ].join('\n');
