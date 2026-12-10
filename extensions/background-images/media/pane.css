@@ -20,6 +20,9 @@
 .image-list .empty { color: var(--vscode-descriptionForeground); }
 .image-list { margin: 6px 0; }
 .image-list .actions { display: flex; }
+/* The checkbox with its small reset button at the row's end, shown only for a folder's own list. */
+.own-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 4px; }
+#reset-own[hidden] { display: none; }
 #url-form { margin: 6px 0; }
 #upload { width: 100%; }
 .status { margin: 6px 0 0; color: var(--vscode-descriptionForeground); white-space: pre-wrap; }

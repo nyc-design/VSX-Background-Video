@@ -160,11 +160,8 @@ function render() {
   setIfChanged(element('see-through'), 'checked', state.seeThrough);
   setIfChanged(element('own'), 'checked', group.own);
   setIfChanged(element('own'), 'disabled', !state.workspace);
-  setIfChanged(element('reset-own'), 'disabled', !group.own);
-  const ownHelp = !state.workspace ? 'Open a folder to give it its own images.'
-    : group.own ? 'This folder shows its own list here. The globe on a row adds that image to the default list too.'
-      : 'This area shows the default list, which every window shares. Turn this on to give this folder its own.';
-  setIfChanged(element('own-help'), 'textContent', ownHelp);
+  setIfChanged(element('reset-own'), 'hidden', !group.own);
+  setIfChanged(element('own-help'), 'textContent', state.workspace ? 'Off shows the default list.' : 'Open a folder first.');
   if (document.activeElement !== element('opacity')) setIfChanged(element('opacity'), 'value', String(group.opacity));
   showOpacity();
   if (pendingUrl && group.images.some((image) => image.url === pendingUrl)) {
