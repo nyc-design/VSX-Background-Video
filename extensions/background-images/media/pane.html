@@ -10,9 +10,9 @@
 <body>
   <div class="group">
     <vscode-checkbox id="enabled" label="Show images"></vscode-checkbox>
-    <div class="help">Every window and workspace shows the same images. Ctrl+Alt+Shift+H switches them.</div>
+    <div class="help">In every window. Ctrl+Alt+Shift+H switches.</div>
     <vscode-checkbox id="see-through" label="See-through UI"></vscode-checkbox>
-    <div class="help">Draws the images behind the UI and clears the theme's backgrounds. Off draws them over the UI. Ctrl+Alt+Shift+S switches it.</div>
+    <div class="help">Images sit behind the UI. Ctrl+Alt+Shift+S switches.</div>
   </div>
 
   <details class="section" open>
@@ -20,6 +20,11 @@
     <div class="group">
       <vscode-label for="area">Area</vscode-label>
       <vscode-single-select id="area"></vscode-single-select>
+      <div class="own-row">
+        <vscode-checkbox id="own" label="Own images for this workspace"></vscode-checkbox>
+        <vscode-toolbar-button id="reset-own" icon="discard" label="Reset to the default list" title="Reset to the default list" hidden></vscode-toolbar-button>
+      </div>
+      <div id="own-help" class="help"></div>
       <ul id="image-list" class="image-list"></ul>
       <form id="url-form" class="field-form">
         <vscode-textfield id="url" class="field" placeholder="Image or video URL">
@@ -29,7 +34,7 @@
       <vscode-button id="upload" icon="cloud-upload" secondary>Upload…</vscode-button>
       <input id="file" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/avif,image/bmp,video/mp4,video/webm,video/quicktime" multiple hidden>
       <div id="status" class="status"></div>
-      <div class="help">Or drop files on this pane. Short videos (MP4 or WebM) loop silently, like an animated image. Uploads are saved for every workspace; the save icon keeps a copy of a URL's file too.</div>
+      <div class="help">Or drop files here. MP4 and WebM videos loop silently.</div>
       <vscode-label for="opacity">Opacity <span id="opacity-value" class="value"></span></vscode-label>
       <input id="opacity" class="slider" type="range" min="0" max="1" step="0.01">
       <vscode-label for="fit">Fit</vscode-label>

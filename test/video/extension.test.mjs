@@ -207,7 +207,7 @@ test('Remove Player from Editor stays removed after a reload until a video is op
   assert.equal(view.posted.filter((message) => message.type === 'pageScript').length, 1);
 });
 
-test('the pane gets the player\'s path to add to the open page, and a reload is offered only if it can\'t', async () => {
+test('the pane gets the player\'s path to add to the open page, and a reload is offered only when the page never answers', async () => {
   build({ 'player.js': 'one' });
   fs.mkdirSync(path.join(extensionPath, 'media'), { recursive: true });
   fs.copyFileSync(path.join(repoRoot, 'media', 'pane.html'), path.join(extensionPath, 'media', 'pane.html'));
@@ -220,11 +220,14 @@ test('the pane gets the player\'s path to add to the open page, and a reload is 
 
   await view.receive({ type: 'pageScript', added: true });
   assert.deepEqual(state.infos, []);
-  // VS Code Web's webviews are cross-origin, so its pane can't reach the page.
+  // VS Code Web's webviews are cross-origin, so its pane can't reach the page. A page that already
+  // runs the player answers the pane, and then nothing is offered.
   await view.receive({ type: 'pageScript', added: false });
-  await view.receive({ type: 'pageScript', added: false });
+  assert.deepEqual(state.infos, []);
+  await view.receive({ type: 'pageSilent' });
+  await view.receive({ type: 'pageSilent' });
   assert.equal(state.infos.length, 1);
-  assert.match(state.infos[0][0], /Reload to start it/);
+  assert.match(state.infos[0][0], /Reload the window to start it/);
 });
 
 test('the terminal is only made transparent while See-through UI is on', async () => {

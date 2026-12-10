@@ -10,7 +10,8 @@ const { watchCustomColors } = require('./custom-colors.js');
 const workbenchDir = () => pageInstall.workbenchDir(vscode.env.appRoot);
 // options is { source, folder, entry }, e.g. { source: '<extension>/dist/player', folder: 'background-video', entry: 'player.js' }.
 const installPageScript = (options) => pageInstall.installPageScript({ appRoot: vscode.env.appRoot, ...options });
-const uninstallPageScript = (folder, folders) => pageInstall.uninstallPageScript({ appRoot: vscode.env.appRoot, folder, folders });
+// options is the same object; folders are removed with the script, e.g. ['background-images', 'background-images-cache'].
+const uninstallPageScript = (options, folders) => pageInstall.uninstallPageScript({ appRoot: vscode.env.appRoot, ...options, folders });
 
 // One extension's page script. name is shown, e.g. 'Background Video'; folders are removed with it,
 // e.g. ['background-images', 'background-images-cache'].
@@ -29,16 +30,17 @@ function createPageScript(name, options, folders) {
     },
     remove() {
       installed = null;
-      uninstallPageScript(options.folder, folders);
+      uninstallPageScript(options, folders);
     },
     // What the pane is sent so it adds the script to the open page, or null when there is nothing to add.
     paneMessage: () => installed && { type: 'pageScript', path: installed.path },
-    // The pane couldn't reach the page, as in VS Code Web, whose webviews are cross-origin. Then only
-    // a reload runs a script that wasn't in workbench.html when the page loaded.
-    paneCouldNotAdd() {
-      if (!installed?.changed || reloadOffered) return;
+    // The pane couldn't add the script to the page, as in VS Code Web and the desktop app, whose
+    // webviews are cross-origin, and the page didn't answer the pane, so no build of the script runs
+    // there. Only a reload starts it. A page that runs the build before an update answers, and is left alone.
+    pageIsSilent() {
+      if (!installed || reloadOffered) return;
       reloadOffered = true;
-      vscode.window.showInformationMessage(`${name} was added to the editor. Reload to start it.`, 'Reload').then((choice) => {
+      vscode.window.showInformationMessage(`${name} isn't running in this window yet. Reload the window to start it.`, 'Reload').then((choice) => {
         if (choice) vscode.commands.executeCommand('workbench.action.reloadWindow');
       });
     },

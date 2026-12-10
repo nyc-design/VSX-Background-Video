@@ -70,3 +70,35 @@ test('a block dropped by another writer\'s stale copy is written again', () => {
   assert.ok(raced);
   assert.match(html(), /background-video-start/);
 });
+
+test('the desktop app\'s workbench.html is found in its own folder, and loads the script from beside it', () => {
+  const desktopRoot = path.join(root, 'desktop');
+  const folder = path.join(desktopRoot, 'out', 'vs', 'code', 'electron-browser', 'workbench');
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, 'workbench.html'), '<html><body></body></html>');
+  assert.equal(pageInstall.workbenchDir(desktopRoot), folder);
+  const installed = pageInstall.installPageScript({ ...source('background-images', 'page.js', 'i'), appRoot: desktopRoot });
+  assert.equal(fs.readFileSync(path.join(folder, 'background-images', 'page.js'), 'utf8'), 'i');
+  // A server fills in its base URL; a file has none.
+  assert.match(fs.readFileSync(path.join(folder, 'workbench.html'), 'utf8'), new RegExp(`<script type="module" src="\\./${installed.path.replace('?', '\\?')}"></script>`));
+  pageInstall.installPageScript(source('background-images', 'page.js', 'i'));
+  assert.match(html(), /src="\{\{WORKBENCH_WEB_BASE_URL\}\}\/out\/vs\/code\/browser\/workbench\/background-images\/page\.js\?v=/);
+});
+
+test('a Trusted Types policy joins the desktop app\'s list once, leaves with the script, and a page without a list is left alone', () => {
+  const csp = '<meta http-equiv="Content-Security-Policy" content="\n\t\t\t\trequire-trusted-types-for\n\t\t\t\t\t\'script\'\n\t\t\t\t;\n\t\t\t\ttrusted-types\n\t\t\t\t\tamdLoader\n\t\t\t\t\tdefaultWorkerFactory\n\t\t\t\t;\n\t\t"/>';
+  const original = `<html><head>${csp}</head><body></body></html>`;
+  fs.writeFileSync(htmlFile(), original);
+  const video = { ...source('background-video', 'player.js', 'v'), trustedTypesPolicy: 'backgroundVideo' };
+  assert.equal(pageInstall.installPageScript(video).changed, true);
+  assert.match(html(), /trusted-types\s+amdLoader\s+defaultWorkerFactory\s+backgroundVideo\s+;/);
+  assert.match(html(), /require-trusted-types-for\s+'script'\s+;/);
+  assert.equal(pageInstall.installPageScript(video).changed, false);
+  pageInstall.uninstallPageScript(video);
+  assert.equal(html(), original);
+
+  // code-server and VS Code Web send no such list.
+  fs.writeFileSync(htmlFile(), '<html><body></body></html>');
+  pageInstall.installPageScript(video);
+  assert.doesNotMatch(html(), /backgroundVideo/);
+});

@@ -17,9 +17,8 @@ import { AREAS, isVideoFile } from './common.js';
 import { Z_INDEX } from '../../../shared/page/z-index.js';
 import { areaRect, createAreaWatcher } from '../../../shared/page/areas.js';
 
-const IMAGE_BASE = new URL('../background-images-cache/', import.meta.url);
-// The layers the extension last wrote.
-export const LAYERS_URL = new URL('layers.json', IMAGE_BASE);
+// The folder the extension puts the image files and the layers files in.
+export const IMAGE_BASE = new URL('../background-images-cache/', import.meta.url);
 
 // onUnplayable(file) is called with a video file this browser can't play, and onShown(area, file)
 // with each file an area starts showing, e.g. when it rotates, so the pane can highlight it.

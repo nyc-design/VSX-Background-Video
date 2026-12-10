@@ -1,15 +1,18 @@
-import { before, test } from 'node:test';
+import { afterEach, before, beforeEach, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bundlePane, loadPane as loadPaneScript } from '../support/fake-pane.mjs';
 
 const repoRoot = new URL('../../extensions/background-images/', import.meta.url).pathname;
 let paneScript;
 before(async () => { paneScript = await bundlePane(`${repoRoot}src/pane.js`); });
+beforeEach(() => mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 }));
+afterEach(() => mock.timers.reset());
 
-const group = (images = [], fit = 'cover', opacity = 0.4) => ({ images, current: 0, opacity, fit, rotate: false, interval: 300 });
+const group = (images = [], fit = 'cover', opacity = 0.4, own = false) => ({ own, images, current: 0, opacity, fit, rotate: false, interval: 300 });
 const STATE = {
   enabled: true,
   seeThrough: false,
+  workspace: true,
   areas: { fullscreen: group(), editor: group([{ url: 'https://img.example.com/a/sunset.jpg' }, { saved: 'loop.mp4' }], 'contain', 0.9), sidebar: group(), auxiliarybar: group(), panel: group() },
 };
 const LAYERS = { seeThrough: false, areas: { editor: { files: ['3f9c0a1be2d47781.jpg', '0123456789abcdef.mp4'], opacity: 0.9, fit: 'contain', rotate: false, interval: 300 } } };
@@ -84,4 +87,48 @@ test('the highlighted row follows the image the page shows, e.g. when the area r
   // Clicking the row on screen makes it the current one, so rotation goes on from it.
   pane.element('image-list').children[1].dispatch('click');
   assert.deepEqual(pane.toExtension.at(-1), { type: 'change', action: 'current', area: 'editor', index: 1 });
+});
+
+test('an area can show the folder\'s own images, and a row of them can join the default list', () => {
+  const pane = loadPaneScript(paneScript);
+  pane.fromExtension({ type: 'state', state: STATE, layers: LAYERS });
+  assert.equal(pane.element('own').checked, false);
+  assert.equal(pane.element('own').disabled, false);
+  assert.equal(pane.element('reset-own').hidden, true);
+  pane.element('own').dispatch('change', { target: { checked: true } });
+  assert.deepEqual(pane.toExtension.at(-1), { type: 'change', action: 'own', area: 'fullscreen', value: true });
+
+  const own = { ...STATE, areas: { ...STATE.areas, fullscreen: group([{ saved: 'dot.png' }], 'cover', 0.4, true) } };
+  pane.fromExtension({ type: 'state', state: own, layers: LAYERS });
+  assert.equal(pane.element('own').checked, true);
+  assert.equal(pane.element('reset-own').hidden, false);
+  pane.element('reset-own').dispatch('click');
+  assert.deepEqual(pane.toExtension.at(-1), { type: 'change', action: 'resetOwn', area: 'fullscreen' });
+  const buttons = pane.element('image-list').children[0].children[1].children;
+  assert.deepEqual(buttons.map((button) => button.label), ['Add to the default list too', 'Remove from this workspace\'s list']);
+  buttons[0].dispatch('click', { stopPropagation() {} });
+  assert.deepEqual(pane.toExtension.at(-1), { type: 'change', action: 'addToDefault', area: 'fullscreen', index: 0 });
+
+  // A window with no folder has nowhere to keep its own images.
+  pane.fromExtension({ type: 'state', state: { ...STATE, workspace: false }, layers: LAYERS });
+  assert.equal(pane.element('own').disabled, true);
+  assert.match(pane.element('own-help').textContent, /Open a folder/);
+});
+
+test('a page the pane can neither add the script to nor hear from is reported, so a reload is offered', () => {
+  // VS Code Web and the desktop app: the pane can't read the page's document, so it greets the page.
+  const silent = loadPaneScript(paneScript);
+  silent.fromExtension({ type: 'pageScript', path: 'background-images/page.js?v=1' });
+  assert.deepEqual(silent.toTop.at(-1), { message: { source: 'background-images-pane', action: 'hello' }, targetOrigin: '*' });
+  silent.advance(7000);
+  assert.equal(silent.toExtension.filter((message) => message.type === 'pageSilent').length, 1);
+  assert.deepEqual([...silent.pendingTimers], []);
+
+  // A page that runs the script answers with what it shows, and nothing is reported.
+  const running = loadPaneScript(paneScript);
+  running.fromExtension({ type: 'pageScript', path: 'background-images/page.js?v=1' });
+  running.raw({ data: { source: 'background-images-page', unplayable: [], showing: {} }, source: running.top });
+  running.advance(10000);
+  assert.equal(running.toExtension.some((message) => message.type === 'pageSilent'), false);
+  assert.deepEqual([...running.pendingTimers], []);
 });

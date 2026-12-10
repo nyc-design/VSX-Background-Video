@@ -1,6 +1,6 @@
 # Background Video
 
-Plays a video behind your code in code-server and VS Code Web, so you can watch a show while you work.
+Plays a video behind your code in code-server, VS Code Web and VS Code desktop, so you can watch a show while you work.
 For still pictures behind the editor, see [Background Images](../background-images/README.md), which works alongside it.
 
 MKV, MP4 and WebM files play wherever the browser's WebCodecs can decode the video (H.264, HEVC, VP9 or AV1, depending on the browser and device), including MKV in Safari, which a `<video>` element can't play.
@@ -10,7 +10,7 @@ Audio can be AAC, Opus, FLAC, AC-3, E-AC-3, DTS or TrueHD. MPEG-2 and VC-1 video
 
 Open the **Background Video** view in the activity bar, paste the file's URL in the **Player** pane and press the play icon (or Enter).
 For Basic auth, use `https://user:password@host/path`, or add the server to the **Library**.
-Opening the Player pane adds the player to the window, with no reload.
+Opening the Player pane adds the player to the window, with no reload in code-server. VS Code Web and VS Code desktop offer one reload the first time (see [Editors](../../README.md#editors)).
 Click or type anywhere in the editor once to start the sound, because browsers only allow audio after a user gesture in the page.
 
 The Player pane uses VS Code's own controls ([vscode-elements](https://vscode-elements.github.io)) and codicons, so it follows your theme.
@@ -45,7 +45,7 @@ The player finds each line through the file's index (Cues) and fetches only the 
 ## Library (WebDAV)
 
 The **Library** view browses WebDAV servers. Press **+** and enter the server URL, then a username and password if it needs them.
-The sources and their passwords are kept in `library.json` in the extension's global storage, readable only by you. A Coder workspace shares that folder with every other workspace, so the Library is the same in each. Sources from earlier versions, which were kept in `backgroundVideo.webdavSources` with their passwords in the editor's secret storage, move there when the extension starts.
+The sources and their passwords are kept in `library.json` in the extension's global storage, readable only by you. Every window of the editor shares that folder, so the Library is the same in each. Sources from earlier versions, which were kept in `backgroundVideo.webdavSources` with their passwords in the editor's secret storage, move there when the extension starts.
 The view lists folders, video files (`.mkv`, `.mp4`, `.m4v`, `.mov`, `.webm`). Clicking a video plays it.
 Listing runs in the extension host, so it needs no CORS. Playback runs in the browser, so it needs the same cross-origin access as any other URL (see below).
 
@@ -69,13 +69,13 @@ With it off, the video is drawn over the UI at the chosen opacity, which works w
 The page reads the file with `fetch`. Unless the file comes from the editor's own origin, the server must send CORS headers allowing it.
 Most media servers don't. In Safari, turn on **Settings › Developer › Disable cross-origin restrictions** while watching, and turn it off afterwards.
 The Developer tab appears after **Settings › Advanced › Show features for web developers** is on.
-The editor's CSP only allows `https:` URLs from other origins.
+The editor's CSP only allows `https:` URLs from other origins. That holds in VS Code desktop too, where every source is another origin and needs CORS headers.
 
 ## How it works
 
 - The extension copies a bundled player into the editor's `out/vs/code/browser/workbench/background-video/` folder.
   It also adds a `<script>` tag to `workbench.html`, which the page's `script-src 'self'` CSP allows.
-  An editor update restores `workbench.html`, and the next activation adds the tag again. A window that is already open gets the player from the Player pane. See [Page scripts without a reload](../../README.md#page-scripts-without-a-reload).
+  An editor update restores `workbench.html`, and the next activation adds the tag again. In VS Code desktop the folder is `electron-browser`, and the extension also names its Trusted Types policy there, which the desktop page needs before it starts the worker (see [Editors](../../README.md#editors)). A window that is already open gets the player from the Player pane. See [Page scripts without a reload](../../README.md#page-scripts-without-a-reload).
 - Everything except the sound runs in one Web Worker per window (`engine-worker.js`), so a busy editor can't hold up the picture.
   The worker reads the file with HTTP range requests through [mediabunny](https://mediabunny.dev), decodes it with WebCodecs, and draws each frame to an `OffscreenCanvas` on the worker's own animation frames.
   In Safari 27 and Chrome 158 on a Mac, the worker drew every frame on time while the page's main thread was blocked for 2 seconds.

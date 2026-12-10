@@ -10,7 +10,6 @@ const { COLORS_FOLDER, OLD_IMAGES_FOLDER, PLAYER_FOLDER, playerOptions } = requi
 const NAME = 'Background Video';
 const installPlayer = (context) => workbench.installPageScript(playerOptions(context.extensionPath));
 const PLAYER_FOLDERS = [PLAYER_FOLDER, OLD_IMAGES_FOLDER, COLORS_FOLDER];
-const uninstallPlayer = () => workbench.uninstallPageScript(PLAYER_FOLDER, PLAYER_FOLDERS);
 const reportErrors = (action) => workbench.reportErrors(NAME, action);
 
 // "1:02:03", "2:03" or "123" to seconds; anything else, including "", to undefined.
@@ -94,7 +93,7 @@ function createPaneProvider(context, settings, handlers, player) {
           postSettings();
           postPageScript();
         }
-        if (message.type === 'pageScript' && !message.added) player?.paneCouldNotAdd();
+        if (message.type === 'pageSilent') player?.pageIsSilent();
         if (message.type === 'relayed') {
           relayAnswers.get(message.id)?.(message);
           relayAnswers.delete(message.id);
@@ -239,4 +238,4 @@ function activate(context) {
   fs.rmSync(path.join(workbench.workbenchDir(), OLD_IMAGES_FOLDER), { recursive: true, force: true });
 }
 
-module.exports = { activate, deactivate() {}, installPlayer, uninstallPlayer, playRequest, parseTime, createPaneProvider };
+module.exports = { activate, deactivate() {}, installPlayer, playRequest, parseTime, createPaneProvider };

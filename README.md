@@ -1,9 +1,9 @@
 # VSX-Background-Video
 
-Two editor extensions for code-server and VS Code Web that draw behind your code:
+Two editor extensions for code-server, VS Code Web and VS Code desktop that draw behind your code:
 
 - [Background Video](extensions/background-video/README.md) (`nyc-design.background-video`) plays a video. Each window plays its own.
-- [Background Images](extensions/background-images/README.md) (`nyc-design.background-images`) shows pictures behind any part of the editor. Every window and workspace shows the same ones.
+- [Background Images](extensions/background-images/README.md) (`nyc-design.background-images`) shows pictures behind any part of the editor. Every window shows the same ones, unless a folder is given its own.
 
 They install separately and don't depend on each other. Each page script keeps its own see-through stylesheet, which only clears the parts its own pictures cover, so a part stays clear while either covers it.
 
@@ -38,15 +38,30 @@ CI runs the check against the latest code-server on every push and once a week.
 ## Releases
 
 Pushing a tag `<id>-v<version>` builds every extension and releases the one named, after checking the version against its `package.json`. For example, `nyc-design.background-images-v0.1.0`.
-Coder-Workspaces installs each one by naming it in an image manifest's `github` key, e.g. `"nyc-design.background-images": "nyc-design/VSX-Background-Video"`; once the repository has `<id>-v` tags, the installer only reads those.
+Each release carries that extension's VSIX, so an installer that reads GitHub releases can pick one extension by its `<id>-v` tag prefix.
 
 ## Page scripts without a reload
 
-Each extension runs a script in the editor page, which only loads the scripts listed in code-server's `workbench.html`.
+Each extension runs a script in the editor page, which only loads the scripts listed in the editor's `workbench.html`.
 Activation copies the script next to `workbench.html` and adds its `<script>` tag there, which covers the editor's later page loads (`shared/host/page-install.js`).
 The page that is already open gets the script from the extension's side pane instead: in code-server the pane's frame has the page's origin, so the pane adds the same `<script type="module">` to the page (`shared/pane/page-script.js`).
 So the video player starts when the Background Video pane opens, as it did before, and the pictures appear when the Background Images pane opens.
 The pane skips a page that already loaded the script, so a window never runs two copies.
 After an extension update, a window that is still open keeps running the build it loaded, which works with the new pane; the pane's status line says the new version starts at the window's next reload, and nothing asks for one.
-Where the pane can't reach the page, as in VS Code Web, whose webviews are cross-origin, the extension offers one reload instead.
+In VS Code Web and VS Code desktop the pane can't reach the page, because their webviews are cross-origin. There the pane greets the page instead, and a page that runs the script answers.
+Only a page that never answers gets an offer to reload, once. That happens the first time the extension is used, and after an editor update has replaced `workbench.html`; an extension update doesn't ask.
 A block already in `workbench.html` stays where it is: when each extension moved its own block to the end, the two kept moving each other's.
+
+## Editors
+
+The extensions use only the editor's own extension API and files, so they need nothing from the machine or service that hosts the editor.
+
+- **code-server**: no reload at any point (see above).
+- **VS Code Web** (`code serve-web`, the VS Code server): one reload the first time and after each editor update. See-through UI leaves extension panes their colors, because those webviews come from another origin.
+- **VS Code desktop**: `workbench.html` is in `resources/app/out/vs/code/electron-browser/workbench/`, and the extensions run in the local extension host, also in a remote window. Four things differ:
+  - The app folder must be writable by you. A system-wide install owned by root or an administrator refuses the write, and the extension says so.
+  - VS Code checks its own files at start-up, so it shows "Your Code installation appears to be corrupt" once and may add "[Unsupported]" to the title, as it does for any extension that edits `workbench.html`. The extensions don't touch VS Code's checksums to hide that.
+  - One **Reload Window** is needed the first time and after each VS Code update.
+  - The page accepts a Worker's URL only from a Trusted Types policy named in `workbench.html`, so Background Video adds its policy name, `backgroundVideo`, to that list, and **Remove Player from Editor** takes it out. The policy makes the player's own worker URL and nothing else.
+
+  Desktop was checked with VS Code 1.150 on Linux. macOS and Windows weren't.

@@ -3,7 +3,8 @@
 // extension host; a saved file is copied from the store. Each file's bytes are checked with file-type,
 // so only real images and videos reach the page. Whether the browser can decode a video's codec is
 // only known in the page, which tells the pane (see page.js).
-// layers.json in the same folder tells the page which files each area shows.
+// layers.json in the same folder tells the page which files each area shows by default, and
+// layers/<window key>.json what one window shows, which differs when its workspace has its own images.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -18,6 +19,12 @@ const VIDEO_TYPES = ['mp4', 'm4v', 'mov', 'webm'];
 const TYPE_NAMES = 'a PNG, JPEG, GIF, WebP, AVIF or BMP image, or an MP4, MOV or WebM video';
 const DOWNLOAD_TIMEOUT_MS = 30_000;
 const LAYERS_FILE = 'layers.json';
+const WINDOW_LAYERS_FOLDER = 'layers';
+// A window's layers file that no window has written for this long is removed, and with it the hold on its images.
+const WINDOW_LAYERS_KEPT_MS = 30 * 24 * 60 * 60 * 1000;
+// A cached file this new is kept even if no layers name it: another window may have fetched it for
+// layers it is about to write.
+const NEW_FILE_KEPT_MS = 5 * 60 * 1000;
 // A cached file is named after a hash of where it came from, e.g. 3f9c0a1be2d47781.jpg.
 const CACHED_FILE = /^([0-9a-f]{16})\.[a-z]+$/;
 const hash16 = (text) => crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
@@ -93,45 +100,86 @@ class ImageCache {
     return name;
   }
 
-  // Makes the cache match the state: fetches what the areas need, removes the rest and writes
-  // layers.json. Returns the page's layers, e.g.
+  // The page's layers for a state, e.g.
   // { seeThrough: true, areas: { editor: { files: ['3f9c0a1be2d47781.jpg'], current: '3f9c0a1be2d47781.jpg', opacity: 0.4, fit: 'cover', rotate: false, interval: 300 } } },
-  // where current is the file of the area's current image, or its first file if that one failed,
+  // where current is the file of the area's current image, or its first file if that one failed. Also
   // what failed, e.g. [{ image: { url }, message: 'the server answered 404 Not Found' }], and which
   // image each file came from, e.g. { '3f9c0a1be2d47781.jpg': { url } }, so the pane can name a file
-  // the page couldn't play.
-  // While images are turned off the page gets no areas, and nothing is fetched or removed.
-  async sync(state) {
+  // the page couldn't play. Fetches what the areas need into cached, and adds their files to used.
+  // While images are turned off the page gets no areas, and nothing is fetched.
+  async layersOf(state, cached, used) {
     const areas = {};
     const failures = [];
     const sources = {};
-    if (state.enabled) {
-      const cached = this.cachedFiles();
-      const used = new Set();
-      for (const [area, group] of Object.entries(state.areas)) {
-        const files = [];
-        let current;
-        for (const [index, image] of group.images.entries()) {
-          try {
-            const name = await this.ensure(image, cached);
-            files.push(name);
-            sources[name] = image;
-            if (index === group.current) current = name;
-          } catch (error) {
-            failures.push({ image, message: error.message });
-          }
+    for (const [area, group] of Object.entries(state.enabled ? state.areas : {})) {
+      const files = [];
+      let current;
+      for (const [index, image] of group.images.entries()) {
+        try {
+          const name = await this.ensure(image, cached);
+          files.push(name);
+          sources[name] = image;
+          if (index === group.current) current = name;
+        } catch (error) {
+          failures.push({ image, message: error.message });
         }
-        for (const name of files) used.add(name);
-        if (files.length) areas[area] = { files, current: current ?? files[0], opacity: group.opacity, fit: group.fit, rotate: group.rotate, interval: group.interval };
       }
-      for (const name of cached.values()) {
-        if (!used.has(name)) fs.rmSync(path.join(this.directory(), name), { force: true });
+      for (const name of files) used.add(name);
+      if (files.length) areas[area] = { files, current: current ?? files[0], opacity: group.opacity, fit: group.fit, rotate: group.rotate, interval: group.interval };
+    }
+    return { layers: { seeThrough: state.seeThrough, areas }, failures, sources };
+  }
+
+  // The files other windows' layers name, so this window's sync leaves them in the cache. A layers file
+  // that no window has written for WINDOW_LAYERS_KEPT_MS is removed instead.
+  otherWindowsFiles(ownFile) {
+    const folder = path.join(this.directory(), WINDOW_LAYERS_FOLDER);
+    const files = new Set();
+    if (!fs.existsSync(folder)) return files;
+    for (const name of fs.readdirSync(folder)) {
+      const file = path.join(folder, name);
+      if (file === ownFile || !name.endsWith('.json')) continue;
+      try {
+        if (Date.now() - fs.statSync(file).mtimeMs > WINDOW_LAYERS_KEPT_MS) {
+          fs.rmSync(file, { force: true });
+          continue;
+        }
+        for (const area of Object.values(JSON.parse(fs.readFileSync(file, 'utf8')).areas ?? {})) for (const cachedFile of area.files ?? []) files.add(cachedFile);
+      } catch {
+        // Another window is writing or removing the file.
       }
     }
-    const layers = { seeThrough: state.seeThrough, areas };
+    return files;
+  }
+
+  // Makes the cache match what the windows show. state is what this window shows and defaults what a
+  // window with no images of its own shows (the same object when this window has none); windowKey names
+  // this window's layers file, and is null for a window with no folder. Writes layers.json from
+  // defaults and this window's file from state, fetches what both need and removes the cached files
+  // that no window's layers name. Returns the window's { layers, failures, sources } (see layersOf).
+  async sync(state, defaults = state, windowKey = null) {
+    const cached = this.cachedFiles();
+    const used = new Set();
+    const shown = await this.layersOf(state, cached, used);
+    const defaultLayers = defaults === state ? shown.layers : (await this.layersOf(defaults, cached, used)).layers;
     fs.mkdirSync(this.directory(), { recursive: true });
-    writeAtomically(path.join(this.directory(), LAYERS_FILE), JSON.stringify(layers));
-    return { layers, failures, sources };
+    writeAtomically(path.join(this.directory(), LAYERS_FILE), JSON.stringify(defaultLayers));
+    const windowFile = windowKey ? path.join(this.directory(), WINDOW_LAYERS_FOLDER, `${windowKey}.json`) : null;
+    if (windowFile) {
+      fs.mkdirSync(path.dirname(windowFile), { recursive: true });
+      writeAtomically(windowFile, JSON.stringify(shown.layers));
+    }
+    // While images are turned off nothing is removed, so turning them on again fetches nothing.
+    if (state.enabled) {
+      const others = this.otherWindowsFiles(windowFile);
+      for (const name of cached.values()) {
+        if (used.has(name) || others.has(name)) continue;
+        const file = path.join(this.directory(), name);
+        const age = Date.now() - (fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0);
+        if (age > NEW_FILE_KEPT_MS) fs.rmSync(file, { force: true });
+      }
+    }
+    return shown;
   }
 }
 

@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { requireFromRepo, resetState, state } from '../support/fake-vscode.mjs';
-import { seeThroughRules, windowKey as pageWindowKey } from '../../shared/page/see-through.js';
+import { seeThroughRules } from '../../shared/page/see-through.js';
+import { pathKey, windowKey as pageWindowKey } from '../../shared/page/window-key.js';
 
 const { customColorKeys, scopeMatches, watchCustomColors, windowKey } = requireFromRepo('shared/host/custom-colors.js');
 
@@ -22,6 +23,9 @@ test('the host and the page name a window\'s file the same way, from its folder'
   assert.equal(pageWindowKey('?ew=true'), null);
   state.workspaceFile = { path: '/workspaces/both.code-workspace', scheme: 'vscode-remote' };
   assert.equal(pageWindowKey('?workspace=/workspaces/both.code-workspace'), windowKey());
+  // The desktop app's page has no such address; it takes the path from the window's configuration.
+  assert.equal(pathKey('/workspaces/both.code-workspace'), windowKey());
+  assert.equal(pathKey('/workspaces/my app/'), key);
 });
 
 test('theme scopes match by name and by wildcard', () => {

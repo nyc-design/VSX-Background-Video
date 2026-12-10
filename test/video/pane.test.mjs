@@ -102,6 +102,23 @@ test('a page that never answers is reported once the greeting gives up', () => {
   assert.deepEqual([...pane.pendingTimers], []);
 });
 
+test('a page the pane can neither add the player to nor hear from is reported, so a reload is offered', () => {
+  // VS Code Web and the desktop app: the pane can't read the page's document.
+  const silent = loadPane();
+  silent.fromExtension({ type: 'pageScript', path: 'background-video/player.js?v=1' });
+  assert.deepEqual(silent.toExtension.at(-1), { type: 'pageScript', added: false });
+  silent.advance(7000);
+  assert.equal(silent.toExtension.filter((message) => message.type === 'pageSilent').length, 1);
+
+  // A page that runs the player, even the build before an update, answers, and nothing is reported.
+  const running = loadPane();
+  running.fromExtension({ type: 'pageScript', path: 'background-video/player.js?v=1' });
+  running.advance(2000);
+  running.fromPage();
+  running.advance(10000);
+  assert.equal(running.toExtension.some((message) => message.type === 'pageSilent'), false);
+});
+
 test('every control the pane uses is in pane.html', () => {
   const pane = loadPane();
   const html = fs.readFileSync(`${repoRoot}media/pane.html`, 'utf8');

@@ -4,6 +4,9 @@ export { isChildFrame } from '../../../shared/frames.js';
 // Each side of the pane ↔ page channel acts only on messages carrying the other side's name.
 export const PAGE_SOURCE = 'background-video-page';
 export const PANE_SOURCE = 'background-video-pane';
+// The Trusted Types policy the player makes its Worker's URL with in the desktop app, whose page
+// accepts a Worker URL only from a policy its workbench.html names (shared/host/page-install.js adds this one).
+export const WORKER_POLICY = 'backgroundVideo';
 export const PLAYER_NOT_RUNNING = 'the player isn\'t running in this window. Open the Background Video side bar, or reload the window.';
 
 // The display settings the page applies, each saved as backgroundVideo.<key>.
