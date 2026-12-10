@@ -1,0 +1,55 @@
+// Runs the real see-through code in Chromium on a webview built the way code-server nests one, to
+// check what a webview's text looks like when its stylesheet uses a cleared surface as a text color.
+import { expect, test } from '@playwright/test';
+import { build } from 'esbuild';
+
+// The webview's stylesheet, in the layers Tailwind writes: its own names for the theme's colors, and
+// a tooltip that swaps them (the editor's foreground behind text in the editor's background).
+const WEBVIEW_STYLES = `
+  @layer theme { :root { --background: var(--vscode-editor-background, #111111); --foreground: var(--vscode-editor-foreground); } }
+  @layer utilities {
+    .bg-foreground { background-color: var(--foreground); }
+    .bg-background { background-color: var(--background); }
+    .text-background { color: var(--background); }
+    .text-red { color: rgb(255, 0, 0); }
+  }`;
+const EDITOR_BACKGROUND = 'rgb(30, 30, 30)';
+const CLEAR = 'rgba(0, 0, 0, 0)';
+
+test('a webview keeps text that is colored with a cleared surface', async ({ page }) => {
+  const bundle = await build({ entryPoints: ['shared/page/see-through.js'], bundle: true, format: 'iife', globalName: 'seeThroughModule', write: false });
+  // Any page of the server gives the frames one origin, as in code-server.
+  await page.goto('/healthz');
+  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  await page.evaluate((styles) => {
+    const host = document.createElement('iframe');
+    host.className = 'webview';
+    document.body.append(host);
+    const frame = host.contentDocument.createElement('iframe');
+    host.contentDocument.body.append(frame);
+    const content = frame.contentDocument;
+    content.documentElement.setAttribute('style', '--vscode-editor-background: #1e1e1e; --vscode-editor-foreground: #cccccc;');
+    content.head.innerHTML = `<style>${styles}</style>`;
+    content.body.innerHTML = '<div id="tooltip" class="bg-foreground text-background">Go to Code</div><div id="surface" class="bg-background">tree</div><div id="later" class="text-background text-red">later rule wins</div>';
+    window.seeThroughs = { video: window.seeThroughModule.createSeeThrough('video'), images: window.seeThroughModule.createSeeThrough('images') };
+  }, WEBVIEW_STYLES);
+
+  const shown = () => page.evaluate(() => {
+    const content = document.querySelector('iframe.webview').contentDocument.querySelector('iframe').contentDocument;
+    const style = (id) => content.defaultView.getComputedStyle(content.getElementById(id));
+    return { tooltipText: style('tooltip').color, surface: style('surface').backgroundColor, later: style('later').color };
+  });
+  const set = (owner, on) => page.evaluate(([name, enabled]) => window.seeThroughs[name].set(enabled, new Set(['fullscreen'])), [owner, on]);
+  const before = { tooltipText: EDITOR_BACKGROUND, surface: EDITOR_BACKGROUND, later: 'rgb(255, 0, 0)' };
+  const seeThrough = { ...before, surface: CLEAR };
+
+  expect(await shown()).toEqual(before);
+  await set('video', true);
+  expect(await shown()).toEqual(seeThrough);
+  // The two extensions' instances cover the same webview, and either may turn off first.
+  await set('images', true);
+  await set('video', false);
+  expect(await shown()).toEqual(seeThrough);
+  await set('images', false);
+  expect(await shown()).toEqual(before);
+});
