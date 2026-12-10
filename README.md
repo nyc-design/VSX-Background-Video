@@ -31,6 +31,7 @@ cd extensions/background-images && npx @vscode/vsce package --no-dependencies
 
 `npm run test:code-server` starts its own code-server on port 13399 and opens it in headless Chromium (`npx playwright install chromium` once).
 The check fails when the page no longer has an element the page scripts select, for example after a code-server update renames a part.
+The same command runs `test/shared/see-through-webview.spec.mjs`, which needs a browser's CSS: it checks the colors See-through gives an extension pane.
 `CODE_SERVER=/path/to/bin/code-server` picks another code-server than the one on `PATH`.
 CI runs the check against the latest code-server on every push and once a week.
 

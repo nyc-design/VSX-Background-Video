@@ -9,8 +9,8 @@ const address = '127.0.0.1:13399';
 const data = join(tmpdir(), 'background-view-code-server-check');
 
 export default defineConfig({
-  testDir: 'test/code-server',
-  testMatch: '*.spec.mjs',
+  testDir: 'test',
+  testMatch: '**/*.spec.mjs',
   use: { baseURL: `http://${address}`, browserName: 'chromium' },
   webServer: {
     command: `"${codeServer}" --auth none --bind-addr ${address} --user-data-dir "${join(data, 'user')}" --extensions-dir "${join(data, 'extensions')}" --disable-workspace-trust --disable-telemetry --disable-update-check`,

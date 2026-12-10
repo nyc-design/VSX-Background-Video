@@ -98,6 +98,78 @@ export function seeThroughDeclarations(variables, kept = new Set()) {
   return declarations.join('');
 }
 
+// A webview may use a cleared surface as a text color: V-NOC's tooltip is the editor's foreground with
+// text in var(--background), its name for var(--vscode-editor-background). So each webview also gets a
+// text copy of every surface, e.g. --see-through-video-text--vscode-editor-background, with the theme's own value.
+const textPrefix = (owner) => `--see-through-${owner}-text`;
+export function textCopyDeclarations(variables, owner) {
+  return variables.filter(([name]) => SURFACE_VARIABLES.has(name)).map(([name, value]) => `${textPrefix(owner)}${name}: ${value};`).join('');
+}
+
+const VARIABLE_NAME = /var\(\s*(--[\w-]+)/g;
+const usesAny = (value, names) => [...value.matchAll(VARIABLE_NAME)].some(([, name]) => names.has(name));
+
+// value with each var() of a cleared name trying its text copy first, e.g. 'var(--background)' →
+// 'var(--see-through-video-text--background, var(--background))'. With see-through off the copy is
+// undefined, so the original applies and nothing has to be undone. A copy of one of the webview's own
+// names is written with orElseOriginal false, so that copy is undefined too while its owner is off.
+function withTextCopies(value, cleared, prefix, orElseOriginal = true) {
+  const start = value.indexOf('var(');
+  if (start < 0) return value;
+  let end = start + 3;
+  let depth = 0;
+  do {
+    if (value[end] === '(') depth += 1;
+    if (value[end] === ')') depth -= 1;
+    end += 1;
+  } while (depth && end < value.length);
+  const original = value.slice(start, end);
+  const comma = original.indexOf(',');
+  const rewritten = comma < 0 ? original : `${original.slice(0, comma + 1)}${withTextCopies(original.slice(comma + 1, -1), cleared, prefix, orElseOriginal)})`;
+  const name = new RegExp(VARIABLE_NAME.source).exec(original)?.[1];
+  const copy = orElseOriginal ? `var(${prefix}${name}, ${rewritten})` : `var(${prefix}${name})`;
+  return `${value.slice(0, start)}${cleared.has(name) ? copy : rewritten}${withTextCopies(value.slice(end), cleared, prefix, orElseOriginal)}`;
+}
+
+// Every rule with declarations in a stylesheet, however deeply nested (@layer, @media, @import).
+// A stylesheet from another origin can't be read and gives none.
+function declarationRules(sheet) {
+  try {
+    return [...sheet.cssRules].flatMap((rule) => [...(rule.style ? [rule] : []), ...(rule.cssRules ? declarationRules(rule) : []), ...(rule.styleSheet ? declarationRules(rule.styleSheet) : [])]);
+  } catch {
+    return [];
+  }
+}
+
+// Points a webview's text colors that use a cleared surface at the text copies, in its own stylesheets,
+// so the cascade stays as the webview wrote it. Safe to repeat, and each owner's rewrite keeps the others'.
+export function keepTextColors(styleSheets, owner) {
+  const prefix = textPrefix(owner);
+  const rules = [...styleSheets].flatMap(declarationRules);
+  // The surfaces, and the webview's own names for them, e.g. --background: var(--vscode-editor-background).
+  const cleared = new Set(SURFACE_VARIABLES);
+  for (let found = true; found;) {
+    found = false;
+    for (const rule of rules) {
+      for (const name of rule.style) {
+        if (!name.startsWith('--') || name.startsWith('--vscode-') || name.startsWith('--see-through-') || cleared.has(name)) continue;
+        if (!usesAny(rule.style.getPropertyValue(name), cleared)) continue;
+        cleared.add(name);
+        found = true;
+      }
+    }
+  }
+  for (const rule of rules) {
+    for (const name of [...rule.style]) {
+      const value = rule.style.getPropertyValue(name);
+      const priority = rule.style.getPropertyPriority(name);
+      // Every declaration of one of the webview's names gets a copy, so a copy follows its name's cascade.
+      if (cleared.has(name) && !SURFACE_VARIABLES.has(name)) rule.style.setProperty(`${prefix}${name}`, withTextCopies(value, cleared, prefix, false), priority);
+      else if (name === 'color' && usesAny(value, cleared) && !value.includes(`var(${prefix}`)) rule.style.setProperty(name, withTextCopies(value, cleared, prefix), priority);
+    }
+  }
+}
+
 // The shell layout around the parts, cleared whenever any area is covered. Where no part paints over
 // them (the gaps between parts) the page's black backing shows.
 const ANCESTORS = ['.monaco-workbench', '.monaco-workbench .monaco-grid-view', '.monaco-workbench .split-view-view'];
@@ -334,7 +406,9 @@ export function createSeeThrough(owner, colorsUrl) {
     const theme = root.getAttribute('style') ?? '';
     if (enabled && entry.theme !== theme) {
       entry.theme = theme;
-      entry.sheet.replaceSync(`html {${seeThroughDeclarations(vscodeVariables(root.style))}}\nhtml, body { background-color: transparent !important; }`);
+      const variables = vscodeVariables(root.style);
+      entry.sheet.replaceSync(`html {${seeThroughDeclarations(variables)}${textCopyDeclarations(variables, owner)}}\nhtml, body { background-color: transparent !important; }`);
+      keepTextColors(content.styleSheets, owner);
     }
     const adopted = content.adoptedStyleSheets.includes(entry.sheet);
     if (enabled && !adopted) content.adoptedStyleSheets = [...content.adoptedStyleSheets, entry.sheet];
