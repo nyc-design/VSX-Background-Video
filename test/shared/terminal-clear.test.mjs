@@ -60,3 +60,17 @@ test('a terminal background the user chose is left alone', async () => {
   await releaseTerminalClear();
   assert.deepEqual(customizations(), { '[Lunar Dark]': { 'terminal.background': '#101010' } });
 });
+
+test('a theme picked in the theme picker gets the color once the setting names it', async () => {
+  watchTerminalClear((action) => action(), () => true);
+  await new Promise(setImmediate);
+  // The picker shows the theme first: the theme event fires while workbench.colorTheme still names the old one.
+  for (const listener of state.themeListeners) listener({ kind: 2 });
+  await new Promise(setImmediate);
+  assert.deepEqual(Object.keys(customizations()).filter((key) => key.startsWith('[')), ['[Lunar Dark]']);
+  // Enter saves the setting, and no second theme event follows.
+  state.config['workbench.colorTheme'] = 'Solarized Moon';
+  for (const listener of state.configListeners) listener({ affectsConfiguration: (section) => section === 'workbench.colorTheme' });
+  await new Promise(setImmediate);
+  assert.equal(customizations()['[Solarized Moon]']['terminal.background'], '#00000000');
+});
