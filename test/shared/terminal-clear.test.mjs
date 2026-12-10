@@ -28,11 +28,18 @@ test('the current theme gets a transparent terminal background, and the user\'s 
   assert.equal(customizations()['[Light+]']['terminal.background'], '#ffffff00');
 });
 
-test('an extension whose See-through UI is off sets no color, and clears what an earlier version left', async () => {
+test('an extension whose See-through UI is off at start sets no color and takes none away', async () => {
+  // The other extension may be using the color, and every window that opens starts this one again.
   state.config['workbench.colorCustomizations'] = { '[Lunar Dark]': { 'terminal.background': '#00000000', 'tab.border': '#ff0000' } };
+  const terminal = watchTerminalClear((action) => action(), () => false);
+  await new Promise(setImmediate);
+  await terminal.update();
+  assert.deepEqual(customizations(), { '[Lunar Dark]': { 'terminal.background': '#00000000', 'tab.border': '#ff0000' } });
+
+  state.config['workbench.colorCustomizations'] = { 'tab.border': '#ff0000' };
   watchTerminalClear((action) => action(), () => false);
   await new Promise(setImmediate);
-  assert.deepEqual(customizations(), { '[Lunar Dark]': { 'tab.border': '#ff0000' } });
+  assert.deepEqual(customizations(), { 'tab.border': '#ff0000' });
 });
 
 test('when the other extension lets go of the terminal color, the one still in use keeps it', async () => {
