@@ -51,3 +51,21 @@ test('a full-window picture rewrites the variables for the whole workbench', () 
 test('nothing covered writes no rules', () => {
   assert.equal(seeThroughRules(THEME, new Set(), 'video'), '');
 });
+
+test('tab strips keep the theme\'s strip color half clear, and the selected tab its part\'s color', () => {
+  const theme = [['--vscode-editorGroupHeader-tabsBackground', '#004052'], ['--vscode-panel-background', '#002b36'], ['--vscode-sideBar-background', '#00212b'], ['--vscode-editor-background', '#002b36']];
+  const rules = seeThroughRules(theme, new Set(['fullscreen']), 'images');
+  // The editor writes these two with opaque colors, outside the --vscode-* variables.
+  assert.match(rules, /^\.monaco-workbench \{ --modern-ui-connected-tab-strip-background: #00405299 !important; \}$/m);
+  assert.match(rules, /^\.monaco-workbench \.part\.panel \{ --modern-ui-connected-tab-surface: #002b3699 !important; \}$/m);
+  assert.match(rules, /^\.monaco-workbench \.part\.auxiliarybar \{ --modern-ui-connected-tab-surface: #00212b99 !important; \}$/m);
+  // An editor without those variables keeps the clear strip and the light wash on the active tab.
+  assert.match(rules, /\.part\.editor \.title \.tabs-and-actions-container \{ background-color: var\(--modern-ui-connected-tab-strip-background, transparent\) !important; \}/);
+  assert.match(rules, /\.part\.editor \.title \.tab\.active \{ background-color: var\(--modern-ui-connected-tab-surface, var\(--vscode-tab-activeBackground\)\) !important; \}/);
+
+  // A picture behind the panel alone leaves the other parts' strips as the theme has them.
+  const panelOnly = seeThroughRules(theme, new Set(['panel']), 'images');
+  assert.match(panelOnly, /^\.monaco-workbench \.part\.panel \{ --modern-ui-connected-tab-strip-background: #00405299 !important; \}$/m);
+  assert.doesNotMatch(panelOnly, /\.part\.sidebar \{ --modern-ui-connected-tab-surface/);
+  assert.doesNotMatch(panelOnly, /tabs-and-actions-container/);
+});
