@@ -28,20 +28,22 @@ test('a webview keeps text that is colored with a cleared surface', async ({ pag
     const frame = host.contentDocument.createElement('iframe');
     host.contentDocument.body.append(frame);
     const content = frame.contentDocument;
-    content.documentElement.setAttribute('style', '--vscode-editor-background: #1e1e1e; --vscode-editor-foreground: #cccccc;');
+    content.documentElement.setAttribute('style', '--vscode-editor-background: #1e1e1e; --vscode-editor-foreground: #cccccc; --vscode-editorWidget-background: rgba(17, 17, 17, 0.94);');
     content.head.innerHTML = `<style>${styles}</style>`;
-    content.body.innerHTML = '<div id="tooltip" class="bg-foreground text-background">Go to Code</div><div id="surface" class="bg-background">tree</div><div id="later" class="text-background text-red">later rule wins</div>';
+    content.body.innerHTML = '<div id="tooltip" class="bg-foreground text-background">Go to Code</div><div id="surface" class="bg-background">tree</div><div id="later" class="text-background text-red">later rule wins</div><span id="widget" style="color: var(--vscode-editorWidget-background)"></span>';
     window.seeThroughs = { video: window.seeThroughModule.createSeeThrough('video'), images: window.seeThroughModule.createSeeThrough('images') };
   }, WEBVIEW_STYLES);
 
   const shown = () => page.evaluate(() => {
     const content = document.querySelector('iframe.webview').contentDocument.querySelector('iframe').contentDocument;
     const style = (id) => content.defaultView.getComputedStyle(content.getElementById(id));
-    return { tooltipText: style('tooltip').color, surface: style('surface').backgroundColor, later: style('later').color };
+    return { tooltipText: style('tooltip').color, surface: style('surface').backgroundColor, later: style('later').color, widget: style('widget').color };
   });
   const set = (owner, on) => page.evaluate(([name, enabled]) => window.seeThroughs[name].set(enabled, new Set(['fullscreen'])), [owner, on]);
-  const before = { tooltipText: EDITOR_BACKGROUND, surface: EDITOR_BACKGROUND, later: 'rgb(255, 0, 0)' };
-  const seeThrough = { ...before, surface: CLEAR };
+  const before = { tooltipText: EDITOR_BACKGROUND, surface: EDITOR_BACKGROUND, later: 'rgb(255, 0, 0)', widget: 'rgba(17, 17, 17, 0.94)' };
+  // Mermaid's preview reads a theme color as a computed color and takes only rgb() or rgba(), so a
+  // theme color that isn't opaque must stay rgba() at 60%, not become color-mix()'s color(srgb …).
+  const seeThrough = { ...before, surface: CLEAR, widget: 'rgba(17, 17, 17, 0.565)' };
 
   expect(await shown()).toEqual(before);
   await set('video', true);

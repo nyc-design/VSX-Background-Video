@@ -11,13 +11,18 @@ test('see-through clears the shell, keeps overlays at 60% and leaves other color
     ['--vscode-editorWidget-background', '#25252680'],
     ['--vscode-input-background', '#fff'],
     ['--vscode-list-hoverBackground', 'rgb(1, 2, 3)'],
+    ['--vscode-editorHoverWidget-background', 'rgba(17, 17, 17, 0.94)'],
+    ['--vscode-badge-background', 'hsl(10 20% 30%)'],
   ]);
   assert.match(css, /--vscode-editor-background: transparent !important;/);
-  // Hex, not color-mix(): webviews such as Mermaid's preview parse the computed rgba() color.
+  // Hex or rgba(), not color-mix(): webviews such as Mermaid's preview parse the computed rgba() color.
   assert.match(css, /--vscode-menu-background: #25252699 !important;/);
   assert.match(css, /--vscode-editorWidget-background: #2525264d !important;/);
   assert.match(css, /--vscode-input-background: #ffffff99 !important;/);
-  assert.match(css, /--vscode-list-hoverBackground: color-mix\(in srgb, rgb\(1, 2, 3\) 60%, transparent\) !important;/);
+  assert.match(css, /--vscode-list-hoverBackground: rgba\(1, 2, 3, 0\.6\) !important;/);
+  // VS Code's form for a theme color that isn't opaque, e.g. Lunar Dark's '#111111ef'.
+  assert.match(css, /--vscode-editorHoverWidget-background: rgba\(17, 17, 17, 0\.564\) !important;/);
+  assert.match(css, /--vscode-badge-background: color-mix\(in srgb, hsl\(10 20% 30%\) 60%, transparent\) !important;/);
   assert.doesNotMatch(css, /--vscode-editor-foreground/);
   // Fixed colors replace the theme's, once.
   assert.equal(css.match(/--vscode-tab-activeBackground:/g).length, 1);
