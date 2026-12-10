@@ -4,8 +4,6 @@ const path = require('node:path');
 const { Library } = require('./library');
 const workbench = require('../../../shared/host/workbench.js');
 const { loadPane } = require('../../../shared/host/pane.js');
-const terminalClear = require('../../../shared/host/terminal-clear.js');
-const { watchCustomColors } = require('../../../shared/host/custom-colors.js');
 const { DISPLAY_KEYS, PLAYER_NOT_RUNNING, SKIP_BACK_SECONDS, SKIP_FORWARD_SECONDS, withoutCredentials } = require('./common.js');
 const { COLORS_FOLDER, OLD_IMAGES_FOLDER, PLAYER_FOLDER, playerOptions } = require('./page-script.js');
 
@@ -145,23 +143,20 @@ function activate(context) {
   const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   statusBar.command = 'backgroundVideo.togglePlay';
   context.subscriptions.push(statusBar);
-  // Set by Remove Player from Editor, so activation doesn't put the player back.
-  const removed = {
-    get: () => context.globalState.get('playerRemoved', false),
-    set: (value) => context.globalState.update('playerRemoved', value),
-  };
-  const player = workbench.createPageScript(NAME, playerOptions(context.extensionPath), PLAYER_FOLDERS);
-  const customColors = watchCustomColors(path.join(workbench.workbenchDir(), COLORS_FOLDER), () => !removed.get(), reportErrors);
-  context.subscriptions.push(customColors);
+  // The player in the editor, which Remove Player from Editor takes out until a video is opened again.
+  const presence = workbench.createEditorPresence(context, {
+    name: NAME,
+    removedKey: 'playerRemoved',
+    options: playerOptions(context.extensionPath),
+    folders: PLAYER_FOLDERS,
+    colorsFolder: COLORS_FOLDER,
+    seeThroughOn: () => settings().get('seeThrough', true),
+  });
+  const player = presence.pageScript;
 
   // Opening a video after Remove Player from Editor puts the player back.
   async function restorePlayer() {
-    if (!removed.get()) return;
-    await removed.set(false);
-    player.install();
-    pane.postPageScript();
-    customColors.write();
-    await terminalClear.keepTerminalClear();
+    if (await presence.restore()) pane.postPageScript();
   }
 
   const handlers = {
@@ -225,9 +220,7 @@ function activate(context) {
   register('backgroundVideo.removeSource', (node) => library.removeSource(node));
   register('backgroundVideo.refreshLibrary', () => library.refresh());
   register('backgroundVideo.uninstall', async () => {
-    player.remove();
-    await removed.set(true);
-    await terminalClear.releaseTerminalClear();
+    await presence.remove();
     // The page keeps the loaded player until it reloads, so stop its video now rather than
     // requiring a reload. A pane that isn't open has no player to stop in this window.
     const stopped = pane.isReady() && (await pane.relay('close').then(() => true, () => false));
@@ -240,10 +233,9 @@ function activate(context) {
 
   context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((event) => {
     if (event.affectsConfiguration('backgroundVideo')) pane.postSettings();
+    if (event.affectsConfiguration('backgroundVideo.seeThrough')) presence.seeThroughChanged();
   }));
 
-  if (!removed.get()) player.install();
-  context.subscriptions.push(terminalClear.watchTerminalClear(reportErrors, () => !removed.get()));
   fs.rmSync(path.join(workbench.workbenchDir(), OLD_IMAGES_FOLDER), { recursive: true, force: true });
 }
 

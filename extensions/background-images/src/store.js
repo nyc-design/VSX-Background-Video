@@ -83,7 +83,7 @@ class Store {
       writeAtomically(this.stateFile, `${JSON.stringify(normalizeState(state), null, 2)}\n`);
       return state;
     });
-    this.updates = update.catch(() => {});
+    this.updates = update.then(() => {}, () => {});
     return update;
   }
 

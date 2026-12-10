@@ -3,11 +3,15 @@
 // second) and schedules it on the AudioContext, whose clock leads. Scheduled audio keeps playing
 // while the editor is busy, so it is scheduled AUDIO_AHEAD_SECONDS ahead (see engine-worker.js).
 //
-// The clock only runs while decoded audio covers it (see followAudio), and each clock change is
-// posted to the worker as a mapping from media time to wall time, which the worker runs on by itself.
+// The clock starts once the picture for the current position is decoded, and only runs while decoded
+// audio covers it (see followAudio). Each clock change is posted to the worker as a mapping from media
+// time to wall time, which the worker runs on by itself.
 
 // Starting, or running dry, waits until this much sound is decoded.
 const AUDIO_START_SECONDS = 0.5;
+// Starting waits this long at most for the picture after an open or a seek; then the sound starts
+// without it, as it did before the clock waited for the picture.
+const VIDEO_START_WAIT_MS = 3000;
 // While playing, how often the clock checks that decoded audio still covers it, and re-posts the mapping.
 const FOLLOW_MS = 250;
 const WORKER_URL = new URL('./engine-worker.js', import.meta.url);
@@ -36,6 +40,13 @@ export async function createPlayer({ url, authorization, audio, area, signal, on
   let audioTrackLabels = [];
   let duration = 0;
   let videoSize = null;
+  // The worker answers each seek (counted in videoSeek; 0 is the open) with videoReady once its
+  // picture is decoded. videoAsked is when the page started waiting for that answer.
+  let videoSeek = 0;
+  let videoReadySeek = -1;
+  let videoAsked = performance.now();
+  let audioDelay = 0;
+  const videoReady = () => videoReadySeek === videoSeek || performance.now() - videoAsked >= VIDEO_START_WAIT_MS;
 
   // The AudioContext time being heard at a performance.now() moment. Safari's currentTime moves in
   // coarse steps, so the offset between the two clocks is smoothed, and reset when it jumps.
@@ -58,7 +69,8 @@ export async function createPlayer({ url, authorization, audio, area, signal, on
   function postClock() {
     const now = performance.now();
     const clockNow = audioTrackLabels.length ? contextTimeAt(now) : now / 1000;
-    const mediaTime = playback.clockRunning ? clockNow - playback.startTime + playback.timeAtStart : playback.timeAtStart;
+    // audioDelay holds the picture back to meet sound that is heard late, e.g. through Bluetooth.
+    const mediaTime = playback.clockRunning ? clockNow - playback.startTime + playback.timeAtStart - audioDelay : playback.timeAtStart;
     send({ type: 'clock', running: playback.clockRunning, mediaTime, epoch: performance.timeOrigin + now });
   }
 
@@ -128,7 +140,7 @@ export async function createPlayer({ url, authorization, audio, area, signal, on
   function followAudio() {
     if (!playback.playing || playback.disposed) return;
     const needsAudio = audioTrackLabels.length > 0 && !audioEnded;
-    if (!playback.clockRunning && (!needsAudio || audioAhead() >= AUDIO_START_SECONDS)) startClock();
+    if (!playback.clockRunning && (!needsAudio || audioAhead() >= AUDIO_START_SECONDS) && videoReady()) startClock();
     else if (playback.clockRunning && needsAudio && audioAhead() <= 0) stopClock();
   }
 
@@ -158,6 +170,10 @@ export async function createPlayer({ url, authorization, audio, area, signal, on
 
   worker.onmessage = ({ data }) => {
     if (data.type === 'opened') opened.resolve(data);
+    if (data.type === 'videoReady') {
+      videoReadySeek = data.seek;
+      followAudio();
+    }
     if (data.type === 'audio') receiveAudio(data);
     if (data.type === 'audioEnded' && data.generation === audioGeneration) {
       audioEnded = true;
@@ -225,7 +241,15 @@ export async function createPlayer({ url, authorization, audio, area, signal, on
       playback.timeAtStart = Math.min(Math.max(0, seconds), duration);
       playback.ended = false;
       postClock();
-      send({ type: 'seek', time: playback.timeAtStart });
+      videoSeek += 1;
+      videoAsked = performance.now();
+      send({ type: 'seek', time: playback.timeAtStart, id: videoSeek });
+    },
+    // seconds the picture is held back, e.g. 0.18 for headphones that play 180 ms late.
+    setAudioDelay(seconds) {
+      if (seconds === audioDelay) return;
+      audioDelay = seconds;
+      postClock();
     },
     // Redraws from the current time, e.g. after the tab was hidden (animation frames stop).
     resyncVideo() {
@@ -260,6 +284,7 @@ export async function createPlayer({ url, authorization, audio, area, signal, on
   signal.addEventListener('abort', api.dispose, { once: true });
   try {
     const info = await openedPromise;
+    videoAsked = performance.now();
     duration = info.duration;
     videoSize = info.videoSize;
     audioTrackLabels = info.audioTrackLabels;

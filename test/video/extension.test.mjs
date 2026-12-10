@@ -227,6 +227,21 @@ test('the pane gets the player\'s path to add to the open page, and a reload is 
   assert.match(state.infos[0][0], /Reload to start it/);
 });
 
+test('the terminal is only made transparent while See-through UI is on', async () => {
+  build({ 'player.js': 'one' });
+  state.config['workbench.colorTheme'] = 'Lunar Dark';
+  const terminalColor = () => state.config['workbench.colorCustomizations']?.['[Lunar Dark]']?.['terminal.background'];
+  extension.activate(fakeContext());
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(terminalColor(), '#00000000');
+  await state.registered['backgroundVideo.toggleSeeThrough']();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(terminalColor(), undefined);
+  await state.registered['backgroundVideo.toggleSeeThrough']();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(terminalColor(), '#00000000');
+});
+
 test('Toggle See-through UI and Show or Hide Video switch only the video\'s settings', async () => {
   build({ 'player.js': 'one' });
   fs.mkdirSync(path.join(extensionPath, 'media'), { recursive: true });

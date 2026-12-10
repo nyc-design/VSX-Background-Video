@@ -3,8 +3,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const workbench = require('../../../shared/host/workbench.js');
 const { loadPane } = require('../../../shared/host/pane.js');
-const terminalClear = require('../../../shared/host/terminal-clear.js');
-const { watchCustomColors } = require('../../../shared/host/custom-colors.js');
 const { AREAS, FITS, imageLabel } = require('./common.js');
 const { Store } = require('./store.js');
 const { ImageCache, checkMedia, imageUrlProblem } = require('./cache.js');
@@ -28,16 +26,18 @@ async function pickArea(title) {
 
 function activate(context) {
   const store = new Store(context.globalStorageUri.fsPath);
-  // Set by Remove from Editor, so activation doesn't put the page script back.
-  const removed = {
-    get: () => context.globalState.get('pageRemoved', false),
-    set: (value) => context.globalState.update('pageRemoved', value),
-  };
-  const pageScript = workbench.createPageScript(NAME, pageOptions(context.extensionPath), [PAGE_FOLDER, CACHE_FOLDER, COLORS_FOLDER]);
-  const customColors = watchCustomColors(path.join(workbench.workbenchDir(), COLORS_FOLDER), () => !removed.get(), reportErrors);
-  context.subscriptions.push(customColors);
-  const cache = new ImageCache(cacheDir, store);
   let state = store.read();
+  // The page script in the editor, which Remove from Editor takes out until the images change again.
+  const presence = workbench.createEditorPresence(context, {
+    name: NAME,
+    removedKey: 'pageRemoved',
+    options: pageOptions(context.extensionPath),
+    folders: [PAGE_FOLDER, CACHE_FOLDER, COLORS_FOLDER],
+    colorsFolder: COLORS_FOLDER,
+    seeThroughOn: () => state.enabled && state.seeThrough,
+  });
+  const pageScript = presence.pageScript;
+  const cache = new ImageCache(cacheDir, store);
   // The last sync's result: the page's layers and the images that couldn't be fetched.
   let synced = { layers: null, failures: [], sources: {} };
   const savedView = new SavedImagesView(store, () => state);
@@ -58,7 +58,8 @@ function activate(context) {
       state = store.read();
       vscode.commands.executeCommand('setContext', 'backgroundImages.enabled', state.enabled);
       savedView.refresh();
-      if (removed.get()) return;
+      await presence.seeThroughChanged();
+      if (presence.isRemoved()) return;
       const result = await cache.sync(state);
       const known = new Set(synced.failures.map((failure) => JSON.stringify(failure.image)));
       const fresh = result.failures.filter((failure) => !known.has(JSON.stringify(failure.image)));
@@ -76,13 +77,7 @@ function activate(context) {
   // page through the pane, so the pane is opened if it hasn't loaded yet; once loaded it stays loaded
   // while hidden.
   async function beforeChange() {
-    if (removed.get()) {
-      await removed.set(false);
-      pageScript.install();
-      postPageScript();
-      customColors.write();
-      await terminalClear.keepTerminalClear();
-    }
+    if (await presence.restore()) postPageScript();
     if (!view) await vscode.commands.executeCommand('backgroundImages.pane.focus');
   }
   async function change(update) {
@@ -213,15 +208,11 @@ function activate(context) {
     await sync();
   });
   register('backgroundImages.uninstall', async () => {
-    pageScript.remove();
-    await removed.set(true);
-    await terminalClear.releaseTerminalClear();
+    await presence.remove();
     const choice = await vscode.window.showInformationMessage(`${NAME} was removed from the editor. Reload to finish. Changing the images adds it back.`, 'Reload');
     if (choice) vscode.commands.executeCommand('workbench.action.reloadWindow');
   });
 
-  if (!removed.get()) pageScript.install();
-  context.subscriptions.push(terminalClear.watchTerminalClear(reportErrors, () => !removed.get()));
   sync();
 }
 

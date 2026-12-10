@@ -125,7 +125,7 @@ class Library {
   }
 
   refresh() {
-    this.changed.fire();
+    this.changed.fire(undefined);
   }
 
   async credentials(source) {

@@ -1,8 +1,11 @@
 // The extension host's side of page-install.js: the editor's app root comes from the vscode API.
 // The page script reaches the open page through the extension's pane (shared/pane/page-script.js), so
 // no reload is needed; workbench.html's <script> tag covers the editor's later page loads.
+const path = require('node:path');
 const vscode = require('vscode');
 const pageInstall = require('./page-install.js');
+const terminalClear = require('./terminal-clear.js');
+const { watchCustomColors } = require('./custom-colors.js');
 
 const workbenchDir = () => pageInstall.workbenchDir(vscode.env.appRoot);
 // options is { source, folder, entry }, e.g. { source: '<extension>/dist/player', folder: 'background-video', entry: 'player.js' }.
@@ -42,6 +45,40 @@ function createPageScript(name, options, folders) {
   };
 }
 
+// One extension's place in the editor: its page script, this window's custom color keys and the clear
+// terminal, which Remove from Editor takes out together and the next use puts back.
+// removedKey names the globalState flag, e.g. 'playerRemoved'; colorsFolder is e.g. 'background-video-colors';
+// seeThroughOn() tells whether the extension's See-through UI is on.
+function createEditorPresence(context, { name, removedKey, options, folders, colorsFolder, seeThroughOn }) {
+  const report = (action) => reportErrors(name, action);
+  const isRemoved = () => context.globalState.get(removedKey, false);
+  const pageScript = createPageScript(name, options, folders);
+  const customColors = watchCustomColors(path.join(workbenchDir(), colorsFolder), () => !isRemoved(), report);
+  const terminal = terminalClear.watchTerminalClear(report, () => !isRemoved() && seeThroughOn());
+  context.subscriptions.push(customColors, terminal);
+  if (!isRemoved()) pageScript.install();
+  return {
+    pageScript,
+    isRemoved,
+    // Call when seeThroughOn() may have changed.
+    seeThroughChanged: () => terminal.update(),
+    // Puts everything back after Remove from Editor. Returns whether there was anything to put back.
+    async restore() {
+      if (!isRemoved()) return false;
+      await context.globalState.update(removedKey, false);
+      pageScript.install();
+      customColors.write();
+      await terminal.update();
+      return true;
+    },
+    async remove() {
+      pageScript.remove();
+      await context.globalState.update(removedKey, true);
+      await terminal.update();
+    },
+  };
+}
+
 // Shows failures instead of dropping them. For example, VS Code refuses every settings
 // write while settings.json has a syntax error, and then a command would do nothing.
 async function reportErrors(name, action) {
@@ -54,4 +91,4 @@ async function reportErrors(name, action) {
   }
 }
 
-module.exports = { workbenchDir, installPageScript, uninstallPageScript, createPageScript, reportErrors };
+module.exports = { workbenchDir, installPageScript, uninstallPageScript, createPageScript, createEditorPresence, reportErrors };

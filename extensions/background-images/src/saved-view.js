@@ -13,7 +13,7 @@ class SavedImagesView {
   }
 
   refresh() {
-    this.changed.fire();
+    this.changed.fire(undefined);
   }
 
   getTreeItem(file) {

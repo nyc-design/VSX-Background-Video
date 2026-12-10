@@ -1,0 +1,16 @@
+{
+  // Type-checks the plain JavaScript sources; nothing is emitted, because esbuild builds them.
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": false,
+    "target": "es2022",
+    "module": "preserve",
+    "moduleResolution": "bundler",
+    "lib": ["es2023", "dom", "dom.iterable", "webworker"],
+    "types": ["node", "vscode"],
+    "skipLibCheck": true
+  },
+  "include": ["extensions/*/src", "shared"]
+}

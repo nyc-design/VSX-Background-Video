@@ -194,6 +194,7 @@ export async function openSubtitles(url, authorization) {
   const tracks = [];
   for (const entry of children(tracksBytes, tracksElement.dataStart, tracksElement.dataStart + tracksElement.size)) {
     const entryFields = fields(tracksBytes, entry);
+    /** @param {number} id @param {(bytes: Uint8Array, element: object) => any} [read] */
     const get = (id, read = readUint) => (entryFields.has(id) ? read(tracksBytes, entryFields.get(id)) : undefined);
     const kind = TEXT_CODECS[get(ID.CodecID, readString)];
     if (get(ID.TrackType) !== SUBTITLE_TRACK || !kind) continue;
@@ -341,5 +342,5 @@ export async function openSubtitles(url, authorization) {
     };
   }
 
-  return { tracks: tracks.map((track) => track.label), defaultIndex: tracks.findIndex((track) => track.isDefault), selectTrack };
+  return { tracks: tracks.map((track) => track.label), selectTrack };
 }

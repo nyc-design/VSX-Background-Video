@@ -23,9 +23,16 @@ test/                           node --test suites for each extension and the sh
 ```sh
 npm ci
 npm test
+npm run lint      # ESLint
+npm run typecheck # TypeScript reads the JavaScript sources; nothing is emitted
 npm run build     # builds both into extensions/<name>/dist
 cd extensions/background-images && npx @vscode/vsce package --no-dependencies
 ```
+
+`npm run test:code-server` starts its own code-server on port 13399 and opens it in headless Chromium (`npx playwright install chromium` once).
+The check fails when the page no longer has an element the page scripts select, for example after a code-server update renames a part.
+`CODE_SERVER=/path/to/bin/code-server` picks another code-server than the one on `PATH`.
+CI runs the check against the latest code-server on every push and once a week.
 
 ## Releases
 
@@ -39,5 +46,6 @@ Activation copies the script next to `workbench.html` and adds its `<script>` ta
 The page that is already open gets the script from the extension's side pane instead: in code-server the pane's frame has the page's origin, so the pane adds the same `<script type="module">` to the page (`shared/pane/page-script.js`).
 So the video player starts when the Background Video pane opens, as it did before, and the pictures appear when the Background Images pane opens.
 The pane skips a page that already loaded the script, so a window never runs two copies.
+After an extension update, a window that is still open keeps running the build it loaded, which works with the new pane; the pane's status line says the new version starts at the window's next reload, and nothing asks for one.
 Where the pane can't reach the page, as in VS Code Web, whose webviews are cross-origin, the extension offers one reload instead.
 A block already in `workbench.html` stays where it is: when each extension moved its own block to the end, the two kept moving each other's.

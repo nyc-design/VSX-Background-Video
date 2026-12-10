@@ -1,5 +1,6 @@
 // Where the page draws a picture: the whole window, or one of the workbench parts.
-const partSelector = (area) => `.monaco-workbench .part.${area}`;
+import { partSelector } from './parts.js';
+
 const WORKBENCH_READY = partSelector('editor');
 
 // The area's box in CSS pixels, or null while its part is hidden (a closed panel, say) or not yet rendered.
@@ -10,6 +11,7 @@ export function areaRect(area) {
 }
 
 // Resolves once the workbench has rendered its parts, shortly after the player script runs.
+/** @type {Promise<void>} */
 export const workbenchReady = new Promise((resolve) => {
   if (document.querySelector(WORKBENCH_READY)) return resolve();
   const observer = new MutationObserver(() => {

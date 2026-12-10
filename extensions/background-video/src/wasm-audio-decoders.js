@@ -17,7 +17,11 @@ function opusLayout(description) {
   return { channels, streamCount: bytes[19], coupledStreamCount: bytes[20], channelMappingTable: [...bytes.subarray(21, 21 + channels)] };
 }
 
+// @ts-expect-error Each codec's subclass has the init() that mediabunny requires.
 class WasmAudioDecoder extends CustomAudioDecoder {
+  // The decoder's channels in Web Audio's order, e.g. OPUS_TO_WEB_AUDIO[6]; null keeps the decoder's order.
+  order = null;
+
   async decode(packet) {
     const decoder = this.decoder;
     if (!decoder) return;
