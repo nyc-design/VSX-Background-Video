@@ -103,14 +103,21 @@ function activate(context) {
   }
   // Switches an area between the workspace's own images and the default ones. The first time, the
   // workspace's list starts as a copy of the default one, so the window looks the same until it is edited.
-  async function setOwn(area, own) {
+  // reset copies the default list, opacity, fit and rotation over a list the workspace already has.
+  async function setOwn(area, own, reset = false) {
     if (!workspaceStore) return;
     const defaults = store.read().areas[area];
     await beforeChange();
     await workspaceStore.update((next) => {
-      next.areas[area] = { ...(own && !next.areas[area].images.length ? structuredClone(defaults) : next.areas[area]), own };
+      next.areas[area] = { ...(own && (reset || !next.areas[area].images.length) ? structuredClone(defaults) : next.areas[area]), own };
     });
     await sync();
+  }
+  // Starts the workspace's own list over from the default one, after asking, because its images leave the list.
+  async function resetOwn(area) {
+    if (!state.areas[area].own) return;
+    const choice = await vscode.window.showWarningMessage(`Replace this workspace's ${AREAS[area]} images with the default list? Its own list, opacity, fit and rotation are lost. Saved files are kept.`, { modal: true }, 'Reset');
+    if (choice === 'Reset') await setOwn(area, true, true);
   }
   // Adds one of the workspace's own images to the area's default list, which every other window shows.
   async function addToDefault(area, index) {
@@ -174,6 +181,7 @@ function activate(context) {
     if (action === 'add') return addUrl(url, area);
     if (action === 'save') return saveImage(area, Number(index));
     if (action === 'own') return setOwn(area, Boolean(value));
+    if (action === 'resetOwn') return resetOwn(area);
     if (action === 'addToDefault') return addToDefault(area, Number(index));
     return changeArea(area, (group) => {
       if (action === 'remove') {

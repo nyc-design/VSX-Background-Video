@@ -204,6 +204,18 @@ test('a folder\'s own images start as the default ones, change without touching 
   await pane.send({ type: 'change', action: 'addToDefault', area: 'editor', index: 0 });
   assert.deepEqual(storedState().areas.editor.images, [{ url: `${origin}/art/sunset.png` }, { saved: 'dot.png' }]);
 
+  // Reset starts the folder's list over from the default one, only once the user agrees.
+  await pane.send({ type: 'change', action: 'resetOwn', area: 'editor' });
+  assert.deepEqual(workspaceState().areas.editor.images, [{ saved: 'dot.png' }]);
+  assert.match(state.warnings.at(-1)[0], /Replace this workspace's .* images with the default list/);
+  state.warningChoice = 'Reset';
+  await pane.send({ type: 'change', action: 'resetOwn', area: 'editor' });
+  assert.deepEqual(workspaceState().areas.editor.images, storedState().areas.editor.images);
+  assert.equal(workspaceState().areas.editor.fit, 'cover');
+  assert.equal(workspaceState().areas.editor.own, true);
+  await pane.send({ type: 'change', action: 'remove', area: 'editor', index: 0 });
+  assert.deepEqual(workspaceState().areas.editor.images, [{ saved: 'dot.png' }]);
+
   // Back to the default list; the folder's own list is kept for next time.
   await pane.send({ type: 'change', action: 'own', area: 'editor', value: false });
   assert.equal(pane.lastState().state.areas.editor.images.length, 2);

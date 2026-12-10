@@ -57,6 +57,7 @@ element('area').addEventListener('change', (event) => {
   render();
 });
 element('own').addEventListener('change', (event) => change('own', { value: event.target.checked }));
+element('reset-own').addEventListener('click', () => change('resetOwn'));
 element('enabled').addEventListener('change', (event) => change('enabled', { value: event.target.checked }));
 element('see-through').addEventListener('change', (event) => change('seeThrough', { value: event.target.checked }));
 element('opacity').addEventListener('input', () => showOpacity());
@@ -159,6 +160,7 @@ function render() {
   setIfChanged(element('see-through'), 'checked', state.seeThrough);
   setIfChanged(element('own'), 'checked', group.own);
   setIfChanged(element('own'), 'disabled', !state.workspace);
+  setIfChanged(element('reset-own'), 'disabled', !group.own);
   const ownHelp = !state.workspace ? 'Open a folder to give it its own images.'
     : group.own ? 'This folder shows its own list here. The globe on a row adds that image to the default list too.'
       : 'This area shows the default list, which every window shares. Turn this on to give this folder its own.';

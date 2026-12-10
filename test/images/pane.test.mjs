@@ -94,12 +94,16 @@ test('an area can show the folder\'s own images, and a row of them can join the 
   pane.fromExtension({ type: 'state', state: STATE, layers: LAYERS });
   assert.equal(pane.element('own').checked, false);
   assert.equal(pane.element('own').disabled, false);
+  assert.equal(pane.element('reset-own').disabled, true);
   pane.element('own').dispatch('change', { target: { checked: true } });
   assert.deepEqual(pane.toExtension.at(-1), { type: 'change', action: 'own', area: 'fullscreen', value: true });
 
   const own = { ...STATE, areas: { ...STATE.areas, fullscreen: group([{ saved: 'dot.png' }], 'cover', 0.4, true) } };
   pane.fromExtension({ type: 'state', state: own, layers: LAYERS });
   assert.equal(pane.element('own').checked, true);
+  assert.equal(pane.element('reset-own').disabled, false);
+  pane.element('reset-own').dispatch('click');
+  assert.deepEqual(pane.toExtension.at(-1), { type: 'change', action: 'resetOwn', area: 'fullscreen' });
   const buttons = pane.element('image-list').children[0].children[1].children;
   assert.deepEqual(buttons.map((button) => button.label), ['Add to the default list too', 'Remove from this workspace\'s list']);
   buttons[0].dispatch('click', { stopPropagation() {} });
