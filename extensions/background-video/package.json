@@ -2,7 +2,7 @@
   "name": "background-video",
   "displayName": "Background Video",
   "description": "Plays a video (including MKV) behind the editor in code-server and VS Code Web, with each window playing its own.",
-  "version": "0.11.1",
+  "version": "0.11.2",
   "icon": "media/logo.png",
   "publisher": "nyc-design",
   "license": "MIT",
