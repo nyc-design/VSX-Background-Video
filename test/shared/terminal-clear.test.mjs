@@ -15,24 +15,34 @@ test('the current theme gets a transparent terminal background, and the user\'s 
   state.config['workbench.colorTheme'] = 'Light+';
   state.themeKind = 1;
   let wanted = true;
-  watchTerminalClear((action) => action(), () => wanted);
+  const terminal = watchTerminalClear((action) => action(), () => wanted);
   await new Promise(setImmediate);
   assert.equal(customizations()['[Light+]']['terminal.background'], '#ffffff00');
 
-  // Remove from Editor marks the extension removed first, so its watcher doesn't add the color back.
+  // Remove from Editor, or turning See-through UI off, takes the color out again.
   wanted = false;
-  await releaseTerminalClear();
+  await terminal.update();
   assert.deepEqual(customizations(), { 'editor.lineHighlightBackground': '#1073cf2d' });
+  wanted = true;
+  await terminal.update();
+  assert.equal(customizations()['[Light+]']['terminal.background'], '#ffffff00');
 });
 
-test('when the other extension is removed from the editor, the one still in use keeps the terminal clear', async () => {
+test('an extension whose See-through UI is off sets no color, and clears what an earlier version left', async () => {
+  state.config['workbench.colorCustomizations'] = { '[Lunar Dark]': { 'terminal.background': '#00000000', 'tab.border': '#ff0000' } };
+  watchTerminalClear((action) => action(), () => false);
+  await new Promise(setImmediate);
+  assert.deepEqual(customizations(), { '[Lunar Dark]': { 'tab.border': '#ff0000' } });
+});
+
+test('when the other extension lets go of the terminal color, the one still in use keeps it', async () => {
   let videoWanted = true;
-  watchTerminalClear((action) => action(), () => videoWanted);
+  const video = watchTerminalClear((action) => action(), () => videoWanted);
   watchTerminalClear((action) => action(), () => true);
   await new Promise(setImmediate);
   // Background Video's Remove from Editor.
   videoWanted = false;
-  await releaseTerminalClear();
+  await video.update();
   await new Promise(setImmediate);
   assert.equal(customizations()['[Lunar Dark]']['terminal.background'], '#00000000');
 });

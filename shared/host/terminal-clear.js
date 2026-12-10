@@ -32,20 +32,30 @@ async function keepTerminalClear() {
   await workbench.update('colorCustomizations', { ...customizations, [scope]: { ...customizations[scope], 'terminal.background': wanted } }, vscode.ConfigurationTarget.Global);
 }
 
-// Keeps the terminal clear now, after every theme change and after every change to the colors, while
-// wanted() is true (the extension hasn't been removed from the editor). Both extensions share the one
-// color, so when Remove from Editor in one of them takes it away, the other one adds it back. Returns a disposable.
+// Keeps the terminal clear while wanted() is true: the extension hasn't been removed from the editor
+// and its See-through UI is on. update() applies a change of wanted(): it adds the color, or takes it
+// away when wanted() turned false (and once at start, which clears what an earlier version left).
+// Both extensions share the one color, so each also adds it back after every theme change and every
+// change to the colors while it wants it; that is how one keeps it when the other lets go.
+// Returns { update, dispose }.
 function watchTerminalClear(reportErrors, wanted) {
+  let last;
+  const update = () => reportErrors(async () => {
+    const now = Boolean(wanted());
+    if (now) await keepTerminalClear();
+    else if (last !== false) await releaseTerminalClear();
+    last = now;
+  });
   const keep = () => (wanted() ? reportErrors(keepTerminalClear) : undefined);
-  keep();
+  update();
   const watchers = [
     vscode.window.onDidChangeActiveColorTheme(keep),
     vscode.workspace.onDidChangeConfiguration((event) => { if (event.affectsConfiguration('workbench.colorCustomizations')) keep(); }),
   ];
-  return { dispose: () => watchers.forEach((watcher) => watcher.dispose()) };
+  return { update, dispose: () => watchers.forEach((watcher) => watcher.dispose()) };
 }
 
-// Removes every transparent terminal.background this added, for Remove from Editor.
+// Removes every transparent terminal.background this added.
 async function releaseTerminalClear() {
   const workbench = vscode.workspace.getConfiguration('workbench');
   const customizations = userCustomizations(workbench);

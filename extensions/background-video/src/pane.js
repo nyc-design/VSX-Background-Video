@@ -12,7 +12,7 @@ import '@vscode-elements/elements/dist/vscode-toolbar-button/index.js';
 import '@vscode-elements/elements/dist/vscode-toolbar-container/index.js';
 import { DISPLAY_KEYS, PAGE_SOURCE, PANE_SOURCE, PLAYER_NOT_RUNNING, SKIP_BACK_SECONDS, SKIP_FORWARD_SECONDS, formatTime, isChildFrame } from './common.js';
 import { fillSelect, paintSlider, setIfChanged } from '../../../shared/pane/controls.js';
-import { addPageScript } from '../../../shared/pane/page-script.js';
+import { addPageScript, outdatedNote, pageScriptReport } from '../../../shared/pane/page-script.js';
 
 const vscode = acquireVsCodeApi();
 const element = (id) => document.getElementById(id);
@@ -28,6 +28,8 @@ let shownUrl = null;
 let reported = '';
 let lastSettings = null;
 let displaySent = false;
+// Shown in the status line while the page runs the player of the build before an update.
+let updateNote = '';
 // The workbench page's origin, learned from its first status. Commands go only there.
 // The pane lives inside the page, so once the page has answered it stays.
 let pageOrigin = null;
@@ -242,6 +244,7 @@ function renderStatus(next) {
   else if (status.loading) message = 'Opening…';
   else if (status.needsClick) message = 'Click or type in the editor once to start the sound.';
   else if (status.buffering) message = 'Buffering…';
+  else message = updateNote;
   setIfChanged(element('status'), 'textContent', message);
   setIfChanged(element('status'), 'className', status.error ? 'status error' : 'status');
 }
@@ -261,9 +264,11 @@ window.addEventListener('message', (event) => {
     else if (message?.type === 'relay') toPage(message.action, message.value, message.id);
     else if (message?.type === 'pageScript') {
       const added = addPageScript(message.path);
-      toExtension({ type: 'pageScript', added });
+      const report = pageScriptReport(added);
+      if (added === 'outdated') updateNote = outdatedNote('Background Video');
+      toExtension(report);
       // A player added just now may miss the hellos sent so far, so the greeting starts again.
-      if (added && pageOrigin === null) {
+      if (report.added && pageOrigin === null) {
         clearTimeout(helloTimer);
         greetPage();
       }

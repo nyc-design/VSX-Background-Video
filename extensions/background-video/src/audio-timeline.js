@@ -9,6 +9,21 @@ const RESYNC_SECONDS = 0.5;
 // which would otherwise mean 1,200 a second; joined, it is 4.
 const CHUNK_SECONDS = 0.25;
 
+// Web Audio mixes down to the speakers by position only for mono, stereo, quad and 5.1. Any other
+// count keeps its first channels and drops the rest, so 7.1 on stereo speakers would play left and
+// right alone and lose the dialogue (centre). 7.1 (L, R, C, LFE, back pair, side pair) is folded to
+// 5.1 here, each surround the sum of its back and side at -3 dB.
+const SURROUND_FOLD_GAIN = Math.SQRT1_2;
+export function webAudioChannels(channels) {
+  if (channels.length !== 8) return channels;
+  const [left, right, centre, lowFrequency, backLeft, backRight, sideLeft, sideRight] = channels;
+  for (let index = 0; index < backLeft.length; index += 1) {
+    backLeft[index] = (backLeft[index] + sideLeft[index]) * SURROUND_FOLD_GAIN;
+    backRight[index] = (backRight[index] + sideRight[index]) * SURROUND_FOLD_GAIN;
+  }
+  return [left, right, centre, lowFrequency, backLeft, backRight];
+}
+
 // One planar Float32Array per channel from a mediabunny AudioSample, which is closed.
 function planes(sample) {
   const channels = [];
@@ -29,7 +44,7 @@ function joined(pieces, timestamp, sampleRate) {
     piece.forEach((plane, channel) => channels[channel].set(plane, offset));
     offset += piece[0].length;
   }
-  return { timestamp, sampleRate, channels };
+  return { timestamp, sampleRate, channels: webAudioChannels(channels) };
 }
 
 // samples is an async iterable of AudioSamples; yields { timestamp, sampleRate, channels }.

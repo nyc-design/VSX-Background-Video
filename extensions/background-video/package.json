@@ -2,7 +2,7 @@
   "name": "background-video",
   "displayName": "Background Video",
   "description": "Plays a video (including MKV) behind the editor in code-server and VS Code Web, with each window playing its own.",
-  "version": "0.10.3",
+  "version": "0.11.0",
   "icon": "media/logo.png",
   "publisher": "nyc-design",
   "license": "MIT",
@@ -272,6 +272,13 @@
           "minimum": 0,
           "maximum": 1,
           "description": "Audio volume."
+        },
+        "backgroundVideo.audioDelay": {
+          "type": "number",
+          "default": 0,
+          "minimum": -1000,
+          "maximum": 1000,
+          "markdownDescription": "Holds the picture back by this many milliseconds, for sound that is heard late. Bluetooth headphones and speakers often need 150 to 250. A negative value shows the picture earlier."
         }
       }
     },

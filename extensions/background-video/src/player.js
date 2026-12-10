@@ -31,10 +31,9 @@ const positionKey = (url) => `background-video:position:${withoutCredentials(url
 let surface = null;
 const videoBacking = document.createElement('div');
 videoBacking.style.cssText = `position:fixed;pointer-events:none;display:none;z-index:${Z_INDEX.video};background:#000;`;
-const surfaces = () => (surface ? [surface] : []);
 const activeSurface = () => surface ?? videoBacking;
 // Frees what the last video held on screen.
-function clearSurfaces() {
+function clearSurface() {
   surface?.remove();
   surface = null;
   laidOut = '';
@@ -67,7 +66,7 @@ const seeThrough = createSeeThrough('video', new URL('../background-video-colors
 // How the page shows the video: the shared backgroundVideo.* settings, which the pane passes on.
 // The last ones seen are kept in localStorage, so a reload looks right before the pane has loaded.
 const DISPLAY_STORAGE_KEY = 'background-video:display';
-const view = { show: true, opacity: 0.4, volume: 1, fit: 'cover', area: 'fullscreen', seeThrough: true, subtitleLayer: 'video' };
+const view = { show: true, opacity: 0.4, volume: 1, audioDelay: 0, fit: 'cover', area: 'fullscreen', seeThrough: true, subtitleLayer: 'video' };
 let shortcuts = { togglePlay: 'Ctrl+Alt+P', skipForward: 'Ctrl+Alt+.', skipBack: 'Ctrl+Alt+,' };
 try {
   const cached = JSON.parse(localStorage.getItem(DISPLAY_STORAGE_KEY) ?? '{}');
@@ -158,11 +157,7 @@ function applyView() {
   const shown = view.show !== false && Boolean(player);
   const behind = view.seeThrough && shown;
   document.documentElement.classList.toggle(HIDDEN_CLASS, view.show === false);
-  for (const surface of surfaces()) {
-    surface.style.opacity = String(view.opacity);
-    surface.style.objectFit = view.fit;
-    surface.style.zIndex = view.seeThrough ? Z_INDEX.video : Z_INDEX.over;
-  }
+  if (surface) Object.assign(surface.style, { opacity: String(view.opacity), objectFit: view.fit, zIndex: view.seeThrough ? Z_INDEX.video : Z_INDEX.over });
   videoBacking.style.display = behind ? 'block' : 'none';
   // A hidden video covers nothing, so the theme and any background image show in its area.
   seeThrough.set(behind, new Set([view.area]));
@@ -172,6 +167,8 @@ function applyView() {
   subtitleBox.style.zIndex = withVideo ? activeSurface().style.zIndex : Z_INDEX.top;
   subtitleBox.style.opacity = withVideo ? String(view.opacity) : '1';
   if (gainNode) gainNode.gain.value = view.volume;
+  // backgroundVideo.audioDelay is in milliseconds.
+  player?.setAudioDelay((Number(view.audioDelay) || 0) / 1000);
   layout();
 }
 
@@ -196,7 +193,7 @@ function layout() {
   laidOut = key;
   player?.resize({ rect, fit: view.fit });
   const place = (element, { left, top, width, height }) => Object.assign(element.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
-  for (const surface of surfaces()) place(surface, rect);
+  if (surface) place(surface, rect);
   // The backing covers only the picture, so with fit "contain" the bars beside it show the theme or
   // a background image, as they do over the UI.
   const scale = size && view.fit === 'contain' ? Math.min(rect.width / size.width, rect.height / size.height) : 0;
@@ -301,7 +298,7 @@ async function open(url, authorization) {
   subtitles = null;
   subtitleTrack = null;
   error = '';
-  clearSurfaces();
+  clearSurface();
   playerChanged();
   loading = Boolean(url);
   sendStatus();
@@ -312,7 +309,7 @@ async function open(url, authorization) {
     controller.abort();
     player = null;
     loading = false;
-    clearSurfaces();
+    clearSurface();
     playerChanged();
     console.error('background-video:', caught);
     const message = String(caught?.message ?? caught);

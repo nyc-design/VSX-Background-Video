@@ -39,5 +39,6 @@ Activation copies the script next to `workbench.html` and adds its `<script>` ta
 The page that is already open gets the script from the extension's side pane instead: in code-server the pane's frame has the page's origin, so the pane adds the same `<script type="module">` to the page (`shared/pane/page-script.js`).
 So the video player starts when the Background Video pane opens, as it did before, and the pictures appear when the Background Images pane opens.
 The pane skips a page that already loaded the script, so a window never runs two copies.
+After an extension update, a window that is still open keeps running the build it loaded, which works with the new pane; the pane's status line says the new version starts at the window's next reload, and nothing asks for one.
 Where the pane can't reach the page, as in VS Code Web, whose webviews are cross-origin, the extension offers one reload instead.
 A block already in `workbench.html` stays where it is: when each extension moved its own block to the end, the two kept moving each other's.

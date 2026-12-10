@@ -16,6 +16,7 @@ Click or type anywhere in the editor once to start the sound, because browsers o
 The Player pane uses VS Code's own controls ([vscode-elements](https://vscode-elements.github.io)) and codicons, so it follows your theme.
 It has play/pause, skip, a seek bar, and collapsible **Display** (opacity, See-through UI, fit, area, playback stats), **Audio** (volume, track) and **Subtitles** sections.
 Display and volume changes apply immediately and are saved as `backgroundVideo.*` settings, which every window shares.
+If the sound is heard late, as through Bluetooth headphones, set `backgroundVideo.audioDelay` to the lag in milliseconds (often 150 to 250) and the picture is held back to match.
 
 Each browser window plays its own video. Opening, pausing or seeking in one window doesn't affect another, even on another device.
 A reload resumes the window's video, and the position is saved per file in the browser.
@@ -58,7 +59,7 @@ Borders keep the panes apart, and syntax colors keep your theme's colors.
 Opacity then works as the video's brightness. Apart from the terminal color below, this only changes CSS in the page; your theme is untouched.
 It also clears the backgrounds of extension panes (webviews such as Pokechi), which code-server serves from the editor's own origin. VS Code Web serves webviews from another origin, so those keep their colors.
 The minimap and the overview ruler beside the scroll bar paint their background color into canvases, so an SVG filter keys that color out and keeps the code and the marks.
-The terminal (with GPU acceleration) also paints into a canvas, but Safari skips SVG filters on WebGL canvases and stalls the page trying. So the extension sets a transparent `terminal.background` for the current theme in `workbench.colorCustomizations` instead. A value you set yourself is kept. **Remove from Editor** takes it out again, unless Background Images still uses it. Colors your settings give the title bar, status bar or activity bar (as Themetree and Peacock do per branch or per window), and custom borders and current-line colors, are kept: each window's extension host writes which colors `workbench.colorCustomizations` sets to a file next to `workbench.html` (`shared/host/custom-colors.js`), and the page leaves those alone.
+The terminal (with GPU acceleration) also paints into a canvas, but Safari skips SVG filters on WebGL canvases and stalls the page trying. So the extension sets a transparent `terminal.background` for the current theme in `workbench.colorCustomizations` instead, while See-through UI is on. A value you set yourself is kept. Turning See-through UI off, or **Remove from Editor**, takes it out again, unless Background Images still uses it. Colors your settings give the title bar, status bar or activity bar (as Themetree and Peacock do per branch or per window), and custom borders and current-line colors, are kept: each window's extension host writes which colors `workbench.colorCustomizations` sets to a file next to `workbench.html` (`shared/host/custom-colors.js`), and the page leaves those alone.
 With Background Images installed too, each extension keeps its own see-through stylesheet, which only clears the parts its own pictures cover. So a part stays clear while either covers it, and neither extension needs the other.
 With it off, the video is drawn over the UI at the chosen opacity, which works with any theme.
 
@@ -81,9 +82,13 @@ The editor's CSP only allows `https:` URLs from other origins.
   Other engines were tried in 0.9 and removed in 0.10: in Safari fullscreen, [libmedia](https://github.com/zhaohappy/libmedia) lagged the editor and stalled after skips, and [Wasm-Player](https://github.com/BigDonke/Wasm-Player) lagged it slightly.
 - The worker also decodes the audio and sends it to the page about 4 seconds ahead, where it is scheduled on the page's AudioContext. Scheduled sound plays on the audio thread, so a busy page doesn't interrupt it either.
   Sound is the clock. The page posts which media time is heard at which moment, and the worker draws the frame due at each animation frame. A film without sound follows wall time instead.
+  The clock starts once the picture for that position is decoded (it waits 3 seconds at most), so the picture doesn't begin late and drop frames to catch up after a seek.
   The clock only runs while decoded audio covers it: playback starts once half a second of sound is decoded, and pauses with **Buffering…** in the pane if the audio runs dry. Otherwise a film read more slowly than its bitrate (a Blu-ray remux on a slow link, say) keeps playing, but every audio buffer arrives after its time and is dropped, so it plays silent.
   Decoded audio is scheduled back to back rather than at each frame's container timestamp. Some MKVs pack several Opus frames into one block without a duration, and mediabunny then gives them all the block's timestamp; scheduled by timestamp they would overlap and leave gaps.
   Audio formats that WebCodecs can't decode use mediabunny's WebAssembly decoders, which load only when a file needs one.
+  7.1 sound is folded to 5.1 before it reaches Web Audio, which mixes 5.1 down to your speakers by position but would play only the first channels of 7.1 and lose the dialogue.
+- A source the browser can't reach at all fails at once with the error, instead of retrying without end.
+  Once a source has answered, a dropped connection is retried by mediabunny, and a failed read (an expired link, say) restarts the picture up to three times before the film closes. Sound restarts the same way.
 - The pane is a webview, a frame inside the editor page. It sends controls to the player with `postMessage`, and the player answers at once with its time, duration and tracks.
   Library clicks and Command Palette commands go from the extension to the pane and then to the page the same way. Each window has its own pane, so they reach only that window.
 - What a window plays (URL, pause state, subtitle track) lives in that page and its `sessionStorage`. A Library file's Basic auth header is kept there too, never in `localStorage` or on disk.

@@ -3,6 +3,9 @@
 // It is one worker on purpose. Safari routes messages between two workers through the main thread
 // (measured: 9,300 messages a second drop to none while the page is busy), so a pipeline split
 // across workers stalls whenever the editor does. Inside one worker, nothing waits on the page.
+// That holds for sibling workers. The audio decoders that start a worker of their own from this one
+// (FLAC, multichannel Opus, AC-3, DTS, TrueHD) are not held up: in Safari 27.2, FLAC and 5.1 Opus kept
+// decoding through a 6 s block of the page, as AAC on WebCodecs did.
 //
 // mediabunny does the media work (range reads, demuxing, WebCodecs and WebAssembly decoders).
 // This file only schedules it:
@@ -16,6 +19,7 @@
 import { ALL_FORMATS, AudioSampleSink, EncodedPacketSink, Input, UrlSource, VideoSampleSink } from 'mediabunny';
 import { createWakeup, sleep } from './common.js';
 import { contiguousAudio } from './audio-timeline.js';
+import { createReadRecovery } from './read-recovery.js';
 
 // UrlSource's cache must hold the read-ahead plus what's being decoded.
 const CACHE_BYTES = 192 * 2 ** 20;
@@ -23,6 +27,8 @@ const READ_AHEAD_SECONDS = 30;
 const READ_AHEAD_BYTES = 128 * 2 ** 20;
 // Decoded audio runs this far ahead of the clock, which is how long the page can be busy without a gap.
 const AUDIO_AHEAD_SECONDS = 4;
+// A failed video read or decode is tried again this many times before the film closes with the error.
+const VIDEO_RETRIES = 3;
 // 4K frames hold scarce hardware decoder surfaces, so fewer are queued.
 const queueSizeFor = (track) => (track.displayWidth * track.displayHeight > 2.5e6 ? 4 : 8);
 const nextFrame = typeof requestAnimationFrame === 'function'
@@ -54,8 +60,6 @@ const fail = (error) => {
 };
 
 let engine = null;
-// The last 600 draws as [epoch ms, draw ms], for tests that read them from the worker.
-self.recentDraws = [];
 
 // The clock mapping from the page: mediaTime is heard at epoch (performance.timeOrigin + now, in ms).
 // While the page is busy no new mapping arrives, and the time runs on from the last one.
@@ -65,7 +69,8 @@ const mediaNow = () => (clock.running ? clock.mediaTime + (epochNow() - clock.ep
 
 async function open({ url, authorization, canvas, area }) {
   const requestInit = authorization ? { headers: { Authorization: authorization } } : {};
-  const input = new Input({ formats: ALL_FORMATS, source: new UrlSource(url, { requestInit, maxCacheSize: CACHE_BYTES, parallelism: 2 }) });
+  const recovery = createReadRecovery({ pageOrigin: self.location.origin });
+  const input = new Input({ formats: ALL_FORMATS, source: new UrlSource(url, { requestInit, maxCacheSize: CACHE_BYTES, parallelism: 2, ...recovery }) });
   const videoTrack = await input.getPrimaryVideoTrack();
   if (!videoTrack) throw new Error('the file has no video track');
   if (!(await videoTrack.canDecode())) {
@@ -97,7 +102,8 @@ function createEngine({ input, videoTrack, audioTracks, duration, canvas, area }
   const context = canvas.getContext('2d', { alpha: false });
   const changes = createWakeup();
   const frameRoom = createWakeup();
-  const state = { disposed: false, playing: false, generation: 0, start: 0, frames: [], producerDone: false, rendering: false, redraw: false, showFirstFrame: false };
+  // readySeek is the seek the page still waits to hear a picture for (see announceReady); 0 is the open itself.
+  const state = { disposed: false, playing: false, generation: 0, start: 0, frames: [], producerDone: false, rendering: false, redraw: false, showFirstFrame: false, readySeek: 0, videoFailures: 0 };
   let readAhead = { seconds: 0, bytes: 0 };
   const stats = { dropped: 0, starved: 0, longestStarve: 0, maxFrameGap: 0, drawTime: 0, longestDraw: 0, draws: 0 };
   let starvedSince = 0;
@@ -118,6 +124,25 @@ function createEngine({ input, videoTrack, audioTracks, duration, canvas, area }
     return true;
   }
 
+  // Tells the page that the picture for its last seek is decoded (or that the film has none there),
+  // so the clock can start: started on sound alone, the picture began late and dropped frames to catch up.
+  function announceReady() {
+    if (state.readySeek === null) return;
+    post({ type: 'videoReady', seek: state.readySeek });
+    state.readySeek = null;
+  }
+
+  // A failed read (an expired link, a dropped connection) or decode restarts the picture from the
+  // clock's time, as the page does for sound, instead of closing the film at the first error.
+  function recoverVideo(generation, error) {
+    state.videoFailures += 1;
+    if (state.videoFailures > VIDEO_RETRIES) return fail(error);
+    console.warn(`background-video engine: video failed, retry ${state.videoFailures} of ${VIDEO_RETRIES}`, error);
+    setTimeout(() => {
+      if (generation === state.generation && !state.disposed) restartVideo(mediaNow());
+    }, 1000 * state.videoFailures);
+  }
+
   async function runProducer(generation, start) {
     let iterator;
     try {
@@ -128,12 +153,17 @@ function createEngine({ input, videoTrack, audioTracks, duration, canvas, area }
           return;
         }
         state.frames.push(sample);
+        state.videoFailures = 0;
+        announceReady();
         if (!clock.running) requestRender();
         while (state.frames.length >= queueSize && generation === state.generation && !state.disposed) await frameRoom.wait();
       }
-      if (generation === state.generation) state.producerDone = true;
+      if (generation === state.generation) {
+        state.producerDone = true;
+        announceReady();
+      }
     } catch (error) {
-      if (generation === state.generation) fail(error);
+      if (generation === state.generation && !state.disposed) recoverVideo(generation, error);
     } finally {
       await iterator?.return().catch(() => {});
     }
@@ -209,8 +239,6 @@ function createEngine({ input, videoTrack, audioTracks, duration, canvas, area }
       const drawTime = performance.now() - started;
       stats.drawTime += drawTime;
       stats.longestDraw = Math.max(stats.longestDraw, drawTime);
-      self.recentDraws.push([performance.timeOrigin + started, drawTime]);
-      if (self.recentDraws.length > 600) self.recentDraws.shift();
       stats.draws += 1;
       chosen.close();
       frameRoom.notify();
@@ -269,8 +297,10 @@ function createEngine({ input, videoTrack, audioTracks, duration, canvas, area }
       state.playing = playing;
       changes.notify();
     },
-    seek(time) {
+    // id names the seek in the page's count, and comes back in videoReady.
+    seek(time, id) {
       clock.mediaTime = time;
+      state.readySeek = id;
       restartVideo(time);
     },
     // Redraws from the clock, e.g. after the tab was hidden and animation frames stopped.
@@ -319,7 +349,7 @@ self.onmessage = async ({ data }) => {
     }
     if (!engine) return;
     if (data.type === 'playing') engine.setPlaying(data.playing);
-    if (data.type === 'seek') engine.seek(data.time);
+    if (data.type === 'seek') engine.seek(data.time, data.id);
     if (data.type === 'resync') engine.resync();
     if (data.type === 'resize') engine.resize(data.area);
     if (data.type === 'startAudio') engine.startAudio(data.generation, data.track, data.from);

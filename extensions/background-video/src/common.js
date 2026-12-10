@@ -4,10 +4,10 @@ export { isChildFrame } from '../../../shared/frames.js';
 // Each side of the pane ↔ page channel acts only on messages carrying the other side's name.
 export const PAGE_SOURCE = 'background-video-page';
 export const PANE_SOURCE = 'background-video-pane';
-export const PLAYER_NOT_RUNNING = 'the player isn\'t running in this window. Reload the window after installing or updating the extension.';
+export const PLAYER_NOT_RUNNING = 'the player isn\'t running in this window. Open the Background Video side bar, or reload the window.';
 
 // The display settings the page applies, each saved as backgroundVideo.<key>.
-export const DISPLAY_KEYS = ['show', 'opacity', 'volume', 'fit', 'area', 'seeThrough', 'subtitleLayer'];
+export const DISPLAY_KEYS = ['show', 'opacity', 'volume', 'audioDelay', 'fit', 'area', 'seeThrough', 'subtitleLayer'];
 export const SKIP_FORWARD_SECONDS = 30;
 export const SKIP_BACK_SECONDS = 10;
 

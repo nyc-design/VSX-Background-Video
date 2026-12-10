@@ -341,5 +341,5 @@ export async function openSubtitles(url, authorization) {
     };
   }
 
-  return { tracks: tracks.map((track) => track.label), defaultIndex: tracks.findIndex((track) => track.isDefault), selectTrack };
+  return { tracks: tracks.map((track) => track.label), selectTrack };
 }
