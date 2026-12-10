@@ -8,7 +8,22 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { copyAtomically, listFiles, writeAtomically } = require('./files.js');
 
-const workbenchDir = (appRoot) => path.join(appRoot, 'out', 'vs', 'code', 'browser', 'workbench');
+// workbench.html's folder under the app root, as path parts. code-server and VS Code Web serve the
+// browser one; VS Code desktop loads the electron one (electron-sandbox before 1.94).
+const WORKBENCH_FOLDERS = ['browser', 'electron-browser', 'electron-sandbox'].map((kind) => ['out', 'vs', 'code', kind, 'workbench']);
+// The first of those folders that holds a workbench.html. A missing app root gives the browser one,
+// so the error names the usual path.
+function workbenchParts(appRoot) {
+  return WORKBENCH_FOLDERS.find((parts) => fs.existsSync(path.join(appRoot, ...parts, 'workbench.html'))) ?? WORKBENCH_FOLDERS[0];
+}
+const workbenchDir = (appRoot) => path.join(appRoot, ...workbenchParts(appRoot));
+// The address workbench.html loads a script from, e.g. scriptPath 'background-video/player.js?v=3f9c…'.
+// A server fills in {{WORKBENCH_WEB_BASE_URL}}, because it serves workbench.html at another path than its
+// files. The desktop app loads workbench.html as a file, so the script is found beside it.
+function scriptAddress(appRoot, scriptPath) {
+  const parts = workbenchParts(appRoot);
+  return parts === WORKBENCH_FOLDERS[0] ? `{{WORKBENCH_WEB_BASE_URL}}/${parts.join('/')}/${scriptPath}` : `./${scriptPath}`;
+}
 // Lists what an installed folder holds, e.g. { build: '3f9c…', files: ['player.js', 'chunk-XIJOMZF5.js'] }.
 const BUILD_FILE = '.build.json';
 // Another editor process may rewrite workbench.html from an older read at the same moment, dropping
@@ -43,6 +58,18 @@ function withBlock(html, folder, block) {
   return html.replace(blockPattern(folder), '').replace('</html>', () => `${block}</html>`);
 }
 
+// The desktop app's workbench.html lists, in its Content Security Policy, the Trusted Types policies
+// a script in the page may create, and takes a Worker's URL only from one of them. Adds name to that
+// list (wanted) or takes it out. code-server and VS Code Web have no such list, and nothing changes.
+const POLICY_LIST = /(\btrusted-types)(\s[^;]*?)(\s*;)/;
+function withTrustedTypesPolicy(html, name, wanted) {
+  if (!name) return html;
+  return html.replace(POLICY_LIST, (all, directive, names, end) => {
+    if (names.split(/\s+/).includes(name) === wanted) return all;
+    return wanted ? `${directive}${names}\n\t\t\t\t\t${name}${end}` : `${directive}${names.replace(new RegExp(`\\s+${name}(?=\\s|$)`), '')}${end}`;
+  });
+}
+
 // Rewrites workbench.html with edit(html) until the result holds. Returns true when it changed.
 function updateWorkbenchHtml(appRoot, edit) {
   const htmlFile = path.join(workbenchDir(appRoot), 'workbench.html');
@@ -61,7 +88,8 @@ function updateWorkbenchHtml(appRoot, edit) {
 // a <script> tag for entry, which the editor's next page load runs. Returns { changed, path }: changed is
 // true when workbench.html changed, and path is the script's address relative to workbench.html's folder,
 // e.g. 'background-video/player.js?v=3f9c…', which the pane uses to add the script to the open page.
-function installPageScript({ appRoot, source, folder, entry }) {
+// trustedTypesPolicy, e.g. 'backgroundVideo', is a policy the script creates (see withTrustedTypesPolicy).
+function installPageScript({ appRoot, source, folder, entry, trustedTypesPolicy }) {
   const files = listFiles(source);
   const build = buildId(source, files);
   const target = path.join(workbenchDir(appRoot), folder);
@@ -78,13 +106,13 @@ function installPageScript({ appRoot, source, folder, entry }) {
     writeAtomically(buildFile, JSON.stringify({ build, files }));
   }
   const scriptPath = `${folder}/${entry}?v=${build}`;
-  const block = `<!-- ${folder}-start -->\n<script type="module" src="{{WORKBENCH_WEB_BASE_URL}}/out/vs/code/browser/workbench/${scriptPath}"></script>\n<!-- ${folder}-end -->\n`;
-  return { changed: updateWorkbenchHtml(appRoot, (html) => withBlock(html, folder, block)), path: scriptPath };
+  const block = `<!-- ${folder}-start -->\n<script type="module" src="${scriptAddress(appRoot, scriptPath)}"></script>\n<!-- ${folder}-end -->\n`;
+  return { changed: updateWorkbenchHtml(appRoot, (html) => withTrustedTypesPolicy(withBlock(html, folder, block), trustedTypesPolicy, true)), path: scriptPath };
 }
 
 // Removes the <script> block and the given folders, e.g. ['background-images', 'background-images-cache'].
-function uninstallPageScript({ appRoot, folder, folders = [folder] }) {
-  updateWorkbenchHtml(appRoot, (html) => html.replace(blockPattern(folder), ''));
+function uninstallPageScript({ appRoot, folder, folders = [folder], trustedTypesPolicy }) {
+  updateWorkbenchHtml(appRoot, (html) => withTrustedTypesPolicy(html.replace(blockPattern(folder), ''), trustedTypesPolicy, false));
   for (const name of folders) fs.rmSync(path.join(workbenchDir(appRoot), name), { recursive: true, force: true });
 }
 

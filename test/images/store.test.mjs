@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { requireFromRepo } from '../support/fake-vscode.mjs';
 
-const { Store, normalizeState, savedName } = requireFromRepo('extensions/background-images/src/store.js');
+const { StateFile, Store, effectiveState, normalizeState, normalizeWorkspaceState, savedName } = requireFromRepo('extensions/background-images/src/store.js');
 
 let directory;
 beforeEach(() => { directory = fs.mkdtempSync(path.join(os.tmpdir(), 'background-images-store-')); });
@@ -60,4 +60,36 @@ test('deleting a saved image removes an upload and returns a saved URL to its UR
   await store.deleteSaved(name);
   assert.deepEqual(store.savedFiles(), []);
   assert.deepEqual(store.read().areas.editor.images, [{ url: 'https://a/a.png' }]);
+});
+
+test('a window shows the default state, with the workspace\'s own areas in place of the default ones', () => {
+  const defaults = normalizeState({ seeThrough: false, areas: { editor: { images: [{ url: 'https://a/default.jpg' }] }, panel: { images: [{ url: 'https://a/panel.jpg' }] } } });
+  const workspace = normalizeWorkspaceState({ areas: { editor: { own: true, images: [{ url: 'https://a/mine.jpg' }], fit: 'contain' }, panel: { own: false, images: [{ url: 'https://a/kept.jpg' }] } } });
+  // An area switched back to the default list keeps its own list for next time.
+  assert.deepEqual(workspace.areas.panel.images, [{ url: 'https://a/kept.jpg' }]);
+  assert.equal(normalizeWorkspaceState({ areas: { editor: { own: 'yes' } } }).areas.editor.own, false);
+
+  const shown = effectiveState(defaults, workspace);
+  assert.equal(shown.workspace, true);
+  assert.equal(shown.seeThrough, false);
+  assert.deepEqual(shown.areas.editor, { own: true, images: [{ url: 'https://a/mine.jpg' }], current: 0, opacity: 0.4, fit: 'contain', rotate: false, interval: 300 });
+  assert.deepEqual(shown.areas.panel.images, [{ url: 'https://a/panel.jpg' }]);
+  assert.equal(shown.areas.panel.own, false);
+
+  // A window with no folder has no state of its own.
+  const plain = effectiveState(defaults, undefined);
+  assert.equal(plain.workspace, false);
+  assert.deepEqual(plain.areas.editor.images, [{ url: 'https://a/default.jpg' }]);
+});
+
+test('renaming and deleting a saved image also reach this window\'s workspace state', async () => {
+  const store = new Store(directory);
+  const workspace = new StateFile(path.join(directory, 'workspace'), normalizeWorkspaceState);
+  const name = store.saveFile(Buffer.from('x'), 'sunset.png', 'png');
+  await workspace.update((state) => { state.areas.editor = { ...state.areas.editor, own: true, images: [{ saved: name }] }; });
+  await store.renameSaved(name, 'dusk', [workspace]);
+  assert.deepEqual(workspace.read().areas.editor.images, [{ saved: 'dusk.png' }]);
+  assert.equal(workspace.read().areas.editor.own, true);
+  await store.deleteSaved('dusk.png', [workspace]);
+  assert.deepEqual(workspace.read().areas.editor.images, []);
 });

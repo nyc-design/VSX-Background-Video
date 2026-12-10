@@ -1,5 +1,6 @@
 // Adds an extension's page script to the workbench page that holds this pane, so it runs without a
 // reload. In code-server the pane's frame has the page's origin, so the pane can reach the page's document.
+// In VS Code Web and the desktop app it can't, so there the pane asks the page whether the script runs (greetPage).
 
 export const WORKBENCH_FOLDER = '/out/vs/code/browser/workbench/';
 
@@ -30,6 +31,27 @@ export function addPageScript(path, top = window.top) {
 
 // What the pane tells its extension about addPageScript's result.
 export const pageScriptReport = (status) => ({ type: 'pageScript', added: status !== 'unreachable' });
+
+// How long a pane waits for the page to answer before it takes the page script as not running.
+export const PAGE_WAIT_MS = 6000;
+const HELLO_RETRY_MS = 1000;
+// What the pane tells its extension when a page it couldn't add the script to never answered. Only a
+// reload starts the script there, so the extension offers one.
+export const PAGE_SILENT = { type: 'pageSilent' };
+
+// Calls sendHello() now and every second for PAGE_WAIT_MS, because a page script that is still loading
+// misses the first ones, and then onSilent(). Returns a function that stops it, for when the page answers.
+export function greetPage(sendHello, onSilent) {
+  const started = Date.now();
+  let timer = null;
+  const greet = () => {
+    sendHello();
+    if (Date.now() - started < PAGE_WAIT_MS) timer = setTimeout(greet, HELLO_RETRY_MS);
+    else onSilent();
+  };
+  greet();
+  return () => clearTimeout(timer);
+}
 
 // What the pane shows while the page runs the build before an update. The older script keeps working
 // with the pane and can't be swapped while it runs, so this only tells the user; nothing asks for a reload.

@@ -12,15 +12,12 @@ import '@vscode-elements/elements/dist/vscode-toolbar-button/index.js';
 import '@vscode-elements/elements/dist/vscode-toolbar-container/index.js';
 import { DISPLAY_KEYS, PAGE_SOURCE, PANE_SOURCE, PLAYER_NOT_RUNNING, SKIP_BACK_SECONDS, SKIP_FORWARD_SECONDS, formatTime, isChildFrame } from './common.js';
 import { fillSelect, paintSlider, setIfChanged } from '../../../shared/pane/controls.js';
-import { addPageScript, outdatedNote, pageScriptReport } from '../../../shared/pane/page-script.js';
+import { PAGE_SILENT, PAGE_WAIT_MS, addPageScript, greetPage, outdatedNote, pageScriptReport } from '../../../shared/pane/page-script.js';
 
 const vscode = acquireVsCodeApi();
 // The controls are vscode-elements components, whose properties (value, checked) HTMLElement lacks.
 /** @type {(id: string) => any} */
 const element = (id) => document.getElementById(id);
-// How long a command waits for the page to answer before the pane gives up on it.
-const PAGE_WAIT_MS = 6000;
-const HELLO_RETRY_MS = 1000;
 const OUTBOX_LIMIT = 50;
 
 let status = null;
@@ -72,16 +69,18 @@ function toPage(action, value, relayId) {
   flushOutbox();
 }
 
+// Whether the pane failed to add the player to the page, as in VS Code Web and the desktop app.
+let pageUnreachable = false;
 // The hello carries nothing, so it can go before the page's origin is known. The page answers
 // with its status; until it does, the hello repeats for PAGE_WAIT_MS.
-let helloTimer = null;
-function greetPage(started = Date.now()) {
-  window.top.postMessage({ source: PANE_SOURCE, action: 'hello' }, '*');
-  if (Date.now() - started < PAGE_WAIT_MS) helloTimer = setTimeout(() => greetPage(started), HELLO_RETRY_MS);
-  else {
+let stopGreeting = () => {};
+function startGreeting() {
+  stopGreeting();
+  stopGreeting = greetPage(() => window.top.postMessage({ source: PANE_SOURCE, action: 'hello' }, '*'), () => {
     element('status').className = 'status error';
     element('status').textContent = `Background Video: ${PLAYER_NOT_RUNNING}`;
-  }
+    if (pageUnreachable) toExtension(PAGE_SILENT);
+  });
 }
 
 const fileName = (url) => {
@@ -194,7 +193,7 @@ function renderSettings(settings) {
 }
 
 function renderStatus(next) {
-  clearTimeout(helloTimer);
+  stopGreeting();
   // The page may load after the pane's first settings, so it gets them once more on its first status.
   if (!displaySent && lastSettings) {
     displaySent = true;
@@ -268,14 +267,12 @@ window.addEventListener('message', (event) => {
       const report = pageScriptReport(added);
       if (added === 'outdated') updateNote = outdatedNote('Background Video');
       toExtension(report);
+      pageUnreachable = added === 'unreachable';
       // A player added just now may miss the hellos sent so far, so the greeting starts again.
-      if (report.added && pageOrigin === null) {
-        clearTimeout(helloTimer);
-        greetPage();
-      }
+      if (report.added && pageOrigin === null) startGreeting();
     }
   }
 });
 
-greetPage();
+startGreeting();
 toExtension({ type: 'ready' });

@@ -1,21 +1,31 @@
-// Background Images in the workbench page. Every window shows the same images: the extension writes
-// layers.json next to this script (see cache.js), and the page learns of a change in three ways:
+// Background Images in the workbench page. The extension writes what this window shows to
+// layers/<window key>.json next to this script, and what a window shows by default to layers.json
+// (see cache.js). The page learns of a change in three ways:
 //  - this window's pane passes it on at once;
-//  - a page that hears of one saves it to localStorage, and the browser tells its other windows;
-//  - the page reads layers.json again when the tab or window comes back, which covers a change made
-//    in another browser or workspace while this one was in the background.
+//  - a page that hears of one saves it to localStorage, and the browser tells its other windows on the same folder;
+//  - the page reads its layers file again when the tab or window comes back, which covers a change made
+//    in another browser or editor while this one was in the background.
 // Nothing here runs on a timer, except one per rotating area, and a playing video draws its frames
 // (see layers.js). A video this browser can't play is reported to the pane that last sent layers.
 import { PAGE_SOURCE, PANE_SOURCE } from './common.js';
-import { LAYERS_URL, createImageLayers } from './layers.js';
+import { IMAGE_BASE, createImageLayers } from './layers.js';
 import { createSeeThrough } from '../../../shared/page/see-through.js';
 import { isOwnPane } from '../../../shared/frames.js';
+import { resolveWindowKey } from '../../../shared/page/window-key.js';
 
 // The workbench gives each webview host iframe a URL with ?extensionId=<this id> (set by build.mjs).
 const EXTENSION_ID = __EXTENSION_ID__;
-const STORAGE_KEY = 'background-images:layers';
-// layers.json is read again at most this often, however often focus comes back.
+// The layers file is read again at most this often, however often focus comes back.
 const REFETCH_MS = 2000;
+// The extension reads its state again when the window gets the focus, and may write the layers file a
+// moment after the page has read it, so the page reads it once more this long after.
+const SECOND_READ_MS = 1500;
+
+// The window's own layers file, and the default one for a window with no folder or whose extension
+// hasn't written its file yet. The cached copy is kept per window too.
+const windowKey = await resolveWindowKey();
+const LAYERS_URLS = [...(windowKey ? [new URL(`layers/${windowKey}.json`, IMAGE_BASE)] : []), new URL('layers.json', IMAGE_BASE)];
+const STORAGE_KEY = `background-images:layers${windowKey ? `:${windowKey}` : ''}`;
 
 const seeThrough = createSeeThrough('images', new URL('../background-images-colors/', import.meta.url));
 // The pane that last sent layers, the video files this browser couldn't play, and the file each area
@@ -48,14 +58,27 @@ function apply(config, save) {
   seeThrough.set(config.seeThrough !== false, covered);
 }
 
+// Reads the first layers file that exists and shows it.
+async function readLayers() {
+  for (const url of LAYERS_URLS) {
+    try {
+      const response = await fetch(url, { cache: 'no-cache' });
+      if (!response.ok) continue;
+      apply(await response.json(), true);
+      return;
+    } catch {
+      // Try the next file; the layers on screen stay.
+    }
+  }
+}
 let fetchedAt = 0;
-function fetchLayers({ force = false } = {}) {
-  if (!force && Date.now() - fetchedAt < REFETCH_MS) return;
+let secondRead = null;
+function fetchLayers() {
+  if (Date.now() - fetchedAt < REFETCH_MS) return;
   fetchedAt = Date.now();
-  fetch(LAYERS_URL, { cache: 'no-cache' })
-    .then((response) => (response.ok ? response.json() : null))
-    .then((config) => { if (config) apply(config, true); })
-    .catch(() => {});
+  readLayers();
+  clearTimeout(secondRead);
+  secondRead = setTimeout(readLayers, SECOND_READ_MS);
 }
 
 try {
@@ -79,9 +102,11 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) fetc
 // The layers hold file names and display values only, so any of this extension's panes may send them.
 window.addEventListener('message', (event) => {
   const message = event.data;
-  if (message?.source !== PANE_SOURCE || !message.layers || !event.source || !isOwnPane(event.source, EXTENSION_ID)) return;
+  const greets = message?.action === 'hello';
+  if (message?.source !== PANE_SOURCE || (!message.layers && !greets) || !event.source || !isOwnPane(event.source, EXTENSION_ID)) return;
   const newPane = pane !== event.source;
   pane = event.source;
-  apply(message.layers, true);
-  if (newPane) reportToPane();
+  if (message.layers) apply(message.layers, true);
+  // A pane that can't see this page (VS Code Web, the desktop app) greets it to learn that the script runs.
+  if (newPane || greets) reportToPane();
 });

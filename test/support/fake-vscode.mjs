@@ -16,6 +16,7 @@ export function resetState(overrides = {}) {
     configListeners: [],
     themeKind: 2,
     themeListeners: [],
+    windowStateListeners: [],
     warningChoice: undefined,
     warnings: [],
     infos: [],
@@ -99,6 +100,11 @@ const vscode = {
     },
     onDidChangeActiveColorTheme(listener) {
       state.themeListeners.push(listener);
+      return { dispose() {} };
+    },
+    // A test gives the window the focus with: for (const listener of state.windowStateListeners) listener({ focused: true }).
+    onDidChangeWindowState(listener) {
+      state.windowStateListeners.push(listener);
       return { dispose() {} };
     },
     showInputBox: async () => state.inputs.shift(),

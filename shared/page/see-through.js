@@ -17,6 +17,7 @@
 // parts its pictures cover, so the two never undo each other: identical rules from both are harmless,
 // and turning one off leaves the other's in place.
 import { partSelector } from './parts.js';
+import { resolveWindowKey } from './window-key.js';
 
 const SURFACES = [
   'editor.background',
@@ -286,25 +287,6 @@ const webviewDocuments = () => [...document.querySelectorAll('iframe.webview')]
   .map(readDocument)
   .filter((content) => content?.documentElement);
 
-// The page's window key, as shared/host/custom-colors.js names its file: base64url of the ?folder= or
-// ?workspace= path, e.g. '/workspaces/app' → 'L3dvcmtzcGFjZXMvYXBw'. null for an empty window.
-export function windowKey(search = location.search) {
-  const parameters = new URLSearchParams(search);
-  let value = parameters.get('folder') ?? parameters.get('workspace');
-  if (!value) return null;
-  // The parameter is a path, or a URI such as vscode-remote://host/workspaces/app.
-  if (/^[a-z][\w+.-]*:\/\//i.test(value)) {
-    try {
-      value = decodeURIComponent(new URL(value).pathname);
-    } catch {
-      return null;
-    }
-  }
-  if (value.length > 1) value = value.replace(/\/+$/, '');
-  const bytes = new TextEncoder().encode(value);
-  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
 // After a theme or color change, the host may write the window's keys a moment after the page restyles,
 // so they are read again at these delays.
 const CUSTOM_COLORS_READS_MS = [0, 500, 2000];
@@ -330,7 +312,7 @@ export function createSeeThrough(owner, colorsUrl) {
   // A window opened for the first time may load before its extension host writes the file, so a
   // missing one is read again after 1, 2, 4 and 8 seconds.
   async function readCustomColors(attempt = 0) {
-    const key = windowKey();
+    const key = await resolveWindowKey();
     if (!key || !colorsUrl) return;
     try {
       const response = await fetch(new URL(`${key}.json`, colorsUrl), { cache: 'no-cache' });
