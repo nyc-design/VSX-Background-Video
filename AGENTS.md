@@ -8,4 +8,5 @@ Build, test and layout: [README.md](README.md). How the video player works: [ext
 - The built-in worker is the only player. libmedia and Wasm-Player (0.9) lagged the editor in Safari fullscreen and were removed; don't change the worker path without measuring in real Safari.
 - The audio decoders run in workers started by the player's worker. Safari 27.2 kept them decoding through a 6 s page block (measured 2026-12-10), so don't move them into the player's worker for that reason.
 - The worker has no `window`, so mediabunny's own retry never gives up on an unreachable host there; `read-recovery.js` decides the retries instead.
+- A selector for a workbench element belongs in the stylesheet `seeThroughRules` builds or in `partSelector`, because `test/code-server/workbench.spec.mjs` checks those against a real code-server. A selector that matches only in a passing state (an open notification, say) is listed in that file's `NOT_SHOWN_HERE`.
 - No extension may need a reload: each pane adds its page script to the open page (`shared/pane/page-script.js`, root README), and no Coder-Workspaces start-up step is wanted. Keep an unchanged `workbench.html` block in place.

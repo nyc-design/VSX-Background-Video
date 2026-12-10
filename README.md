@@ -23,9 +23,16 @@ test/                           node --test suites for each extension and the sh
 ```sh
 npm ci
 npm test
+npm run lint      # ESLint
+npm run typecheck # TypeScript reads the JavaScript sources; nothing is emitted
 npm run build     # builds both into extensions/<name>/dist
 cd extensions/background-images && npx @vscode/vsce package --no-dependencies
 ```
+
+`npm run test:code-server` starts its own code-server on port 13399 and opens it in headless Chromium (`npx playwright install chromium` once).
+The check fails when the page no longer has an element the page scripts select, for example after a code-server update renames a part.
+`CODE_SERVER=/path/to/bin/code-server` picks another code-server than the one on `PATH`.
+CI runs the check against the latest code-server on every push and once a week.
 
 ## Releases
 

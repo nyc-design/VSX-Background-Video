@@ -16,6 +16,8 @@
 // createSeeThrough(owner), with its own <style>, filters and webview sheets. Its rules only reach the
 // parts its pictures cover, so the two never undo each other: identical rules from both are harmless,
 // and turning one off leaves the other's in place.
+import { partSelector } from './parts.js';
+
 const SURFACES = [
   'editor.background',
   'editorGutter.background',
@@ -133,7 +135,7 @@ const STYLE_ATTRIBUTE = 'data-background-view-see-through';
 export function seeThroughRules(variables, covered, owner, custom = []) {
   const fullscreen = covered.has('fullscreen');
   // Each covered area's root: the variables are rewritten there, and its containers cleared under it.
-  const roots = fullscreen ? ['.monaco-workbench'] : [...covered].map((part) => `.monaco-workbench .part.${part}`);
+  const roots = fullscreen ? ['.monaco-workbench'] : [...covered].map(partSelector);
   if (!roots.length) return '';
   const parts = fullscreen ? ['.monaco-workbench .part'] : roots;
   const editorCovered = fullscreen || covered.has('editor');
@@ -144,7 +146,7 @@ export function seeThroughRules(variables, covered, owner, custom = []) {
     ...ANCESTORS,
     ...parts.flatMap((part) => [part, `${part} > .content`]),
     ...under(AREA_BACKGROUNDS),
-    ...(editorCovered ? EDITOR_TITLE.map((selector) => `.monaco-workbench .part.editor ${selector}`) : []),
+    ...(editorCovered ? EDITOR_TITLE.map((selector) => `${partSelector('editor')} ${selector}`) : []),
   ];
   // VS Code paints tabs and the current line from the theme service (inline styles and theme rules,
   // not variables), so they need their own !important rules.
@@ -156,16 +158,17 @@ export function seeThroughRules(variables, covered, owner, custom = []) {
     ...Object.entries(KEPT_PART_COLORS).filter(([key]) => custom.includes(key)).map(([key, part]) => `.monaco-workbench ${part} { background-color: var(${variableOf(key)}) !important; }`),
     ...paint(INLINE_PAINTS),
     ...(fullscreen ? paint(WINDOW_INLINE_PAINTS) : []),
-    ...(editorCovered ? [`.monaco-workbench .part.editor .title .tab.active { background-color: var(${variableOf('tab.activeBackground')}) !important; }`] : []),
+    ...(editorCovered ? [`${partSelector('editor')} .title .tab.active { background-color: var(${variableOf('tab.activeBackground')}) !important; }`] : []),
     ...(CURRENT_LINE_COLORS.some((key) => custom.includes(key)) ? [] : [`${under(['.monaco-editor .view-overlays .current-line', '.monaco-editor .margin-view-overlays .current-line']).join(',\n')} { background-color: #ffffff12 !important; }`]),
     ...KEYED_CANVASES.map(({ name, selectors }) => `${under(selectors).join(',\n')} { filter: url(#${filterId(owner, name)}); }`),
   ].join('\n');
 }
 
-// The <style> VS Code writes the theme's variables into.
+// The text that marks the <style> VS Code writes the theme's variables into.
+export const THEME_STYLE_TEXT = '--vscode-editor-background:';
 function themeStyle() {
   for (const style of document.querySelectorAll('style')) {
-    if (!style.hasAttribute(STYLE_ATTRIBUTE) && style.textContent.includes('--vscode-editor-background:')) return style;
+    if (!style.hasAttribute(STYLE_ATTRIBUTE) && style.textContent.includes(THEME_STYLE_TEXT)) return style;
   }
   return null;
 }
@@ -355,7 +358,7 @@ export function createSeeThrough(owner, colorsUrl) {
       hostDocument.addEventListener('load', ({ target }) => { if (target.tagName === 'IFRAME') coverFrame(target); }, { capture: true, signal });
       for (const frame of hostDocument.querySelectorAll('iframe')) coverFrame(frame);
     };
-    document.addEventListener('load', ({ target }) => { if (target.matches?.('iframe.webview')) watchHost(target); }, { capture: true, signal });
+    document.addEventListener('load', ({ target }) => { if (target instanceof Element && target.matches('iframe.webview')) watchHost(target); }, { capture: true, signal });
     for (const host of document.querySelectorAll('iframe.webview')) watchHost(host);
   }
 

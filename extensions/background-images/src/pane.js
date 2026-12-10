@@ -15,6 +15,8 @@ import { fillSelect, paintSlider, setIfChanged } from '../../../shared/pane/cont
 import { addPageScript, outdatedNote, pageScriptReport } from '../../../shared/pane/page-script.js';
 
 const vscode = acquireVsCodeApi();
+// The controls are vscode-elements components, whose properties (value, checked) HTMLElement lacks.
+/** @type {(id: string) => any} */
 const element = (id) => document.getElementById(id);
 const toExtension = (message) => vscode.postMessage(message);
 

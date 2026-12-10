@@ -9,12 +9,41 @@ on:
     tags: ['nyc-design.background-video-v*', 'nyc-design.background-images-v*']
   pull_request:
   workflow_dispatch:
+  # Weekly, so a new code-server release is checked even when nothing here changed.
+  schedule:
+    - cron: '0 6 * * 1'
 
 # Only the release job can write to the repository, so a pull request's build runs read-only.
 permissions:
   contents: read
 
 jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+
+  # Opens the latest code-server in headless Chromium and checks the elements the page scripts select.
+  code-server:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: curl -fsSL https://code-server.dev/install.sh | sh
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:code-server
+
   build:
     runs-on: ubuntu-24.04
     strategy:

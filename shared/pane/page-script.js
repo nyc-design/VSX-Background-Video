@@ -1,7 +1,7 @@
 // Adds an extension's page script to the workbench page that holds this pane, so it runs without a
 // reload. In code-server the pane's frame has the page's origin, so the pane can reach the page's document.
 
-const WORKBENCH_FOLDER = '/out/vs/code/browser/workbench/';
+export const WORKBENCH_FOLDER = '/out/vs/code/browser/workbench/';
 
 // path is relative to workbench.html's folder, e.g. 'background-video/player.js?v=3f9c…'. Returns:
 // - 'added' when this call added the script;

@@ -5,19 +5,29 @@
   "license": "MIT",
   "scripts": {
     "build": "node build.mjs",
+    "lint": "eslint .",
+    "typecheck": "tsc -p .",
+    "test:code-server": "playwright test",
     "test": "node --test --experimental-test-module-mocks 'test/**/*.test.mjs'"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@mediabunny/ac3": "^1.66.5",
     "@mediabunny/dts": "^1.66.5",
     "@mediabunny/truehd": "^1.66.5",
+    "@playwright/test": "^1.65.2",
+    "@types/node": "^22.20.7",
+    "@types/vscode": "~1.90.0",
     "@vscode-elements/elements": "^2.5.1",
     "@vscode/codicons": "^0.0.45",
     "@wasm-audio-decoders/flac": "^0.2.12",
     "esbuild": "^0.25.0",
+    "eslint": "^10.16.0",
     "file-type": "^22.3.0",
+    "globals": "^17.15.0",
     "mediabunny": "^1.66.5",
     "opus-decoder": "^0.7.12",
+    "typescript": "^7.0.2",
     "webdav": "^5.12.0"
   },
   "overrides": {

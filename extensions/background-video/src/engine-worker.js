@@ -85,7 +85,7 @@ async function open({ url, authorization, canvas, area }) {
     if (await track.canDecode()) audioTracks.push(track);
   }
   const duration = await input.computeDuration();
-  engine = createEngine({ input, videoTrack, audioTracks, duration, canvas, area });
+  engine = createEngine({ input, videoTrack, audioTracks, canvas, area });
   post({
     type: 'opened',
     duration,
@@ -95,7 +95,7 @@ async function open({ url, authorization, canvas, area }) {
   });
 }
 
-function createEngine({ input, videoTrack, audioTracks, duration, canvas, area }) {
+function createEngine({ input, videoTrack, audioTracks, canvas, area }) {
   const videoSink = new VideoSampleSink(videoTrack);
   const packetSink = new EncodedPacketSink(videoTrack);
   const queueSize = queueSizeFor(videoTrack);

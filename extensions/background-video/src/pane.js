@@ -15,6 +15,8 @@ import { fillSelect, paintSlider, setIfChanged } from '../../../shared/pane/cont
 import { addPageScript, outdatedNote, pageScriptReport } from '../../../shared/pane/page-script.js';
 
 const vscode = acquireVsCodeApi();
+// The controls are vscode-elements components, whose properties (value, checked) HTMLElement lacks.
+/** @type {(id: string) => any} */
 const element = (id) => document.getElementById(id);
 // How long a command waits for the page to answer before the pane gives up on it.
 const PAGE_WAIT_MS = 6000;
@@ -239,12 +241,11 @@ function renderStatus(next) {
   setIfChanged(subtitleSelect, 'value', String(status.subtitleIndex ?? -1));
   setIfChanged(subtitleSelect, 'disabled', !subtitleLabels.length);
 
-  let message = '';
+  let message = updateNote;
   if (status.error) message = status.error;
   else if (status.loading) message = 'Opening…';
   else if (status.needsClick) message = 'Click or type in the editor once to start the sound.';
   else if (status.buffering) message = 'Buffering…';
-  else message = updateNote;
   setIfChanged(element('status'), 'textContent', message);
   setIfChanged(element('status'), 'className', status.error ? 'status error' : 'status');
 }

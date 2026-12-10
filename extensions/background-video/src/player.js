@@ -77,8 +77,8 @@ try {
 }
 const SHORTCUT_COMMANDS = { togglePlay: ['togglePlay'], skipForward: ['skip', SKIP_FORWARD_SECONDS], skipBack: ['skip', -SKIP_BACK_SECONDS] };
 const parseShortcuts = () => Object.entries(SHORTCUT_COMMANDS)
-  .map(([name, command]) => [parseShortcut(shortcuts[name]), command])
-  .filter(([shortcut]) => shortcut);
+  .map(([name, command]) => ({ shortcut: parseShortcut(shortcuts[name]), command }))
+  .filter(({ shortcut }) => shortcut);
 let parsedShortcuts = parseShortcuts();
 
 // What this window plays. authorization is a Basic header for Library files, so it is
@@ -431,7 +431,7 @@ async function runCommand(type, value) {
 }
 
 function runShortcut(event) {
-  for (const [shortcut, [type, value]] of parsedShortcuts) {
+  for (const { shortcut, command: [type, value] } of parsedShortcuts) {
     if (!matchesShortcut(event, shortcut)) continue;
     event.preventDefault();
     event.stopImmediatePropagation();

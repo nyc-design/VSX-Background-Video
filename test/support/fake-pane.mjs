@@ -118,7 +118,6 @@ export function loadPane(paneScript, pageSource = 'background-video-page') {
   vm.runInContext(paneScript, sandbox);
   // The host frame's only child is the pane's own window, the context's global object.
   const host = { length: 1, 0: vm.runInContext('globalThis', sandbox) };
-  const stranger = { length: 0 };
   return {
     element: (id) => document.getElementById(id),
     elements,
