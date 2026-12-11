@@ -420,7 +420,10 @@ export function createSeeThrough(owner, colorsUrl) {
     if (enabled && entry.theme !== theme) {
       entry.theme = theme;
       const variables = vscodeVariables(root.style);
-      entry.sheet.replaceSync(`html {${seeThroughDeclarations(variables)}${textCopyDeclarations(variables, owner)}}\nhtml, body { background-color: transparent !important; }`);
+      // A frame whose root has a dark color-scheme, e.g. ':root { color-scheme: light dark }' on a Mac in
+      // dark mode, gets an opaque backdrop from the browser (#121212 in Chrome, #1e1e1e in Safari), so the
+      // root takes the host frame's scheme, as in a webview that sets none.
+      entry.sheet.replaceSync(`html {${seeThroughDeclarations(variables)}${textCopyDeclarations(variables, owner)} color-scheme: normal !important; }\nhtml, body { background-color: transparent !important; }`);
       keepTextColors(content.styleSheets, owner);
     }
     const adopted = content.adoptedStyleSheets.includes(entry.sheet);
