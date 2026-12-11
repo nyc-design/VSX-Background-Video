@@ -17,6 +17,9 @@ export const FRAME_RATES = { 0: 'Display rate', 60: '60 fps', 30: '30 fps' };
 // The settings under backgroundParticles.*, with their defaults. color '' keeps the effect's own color.
 export const DEFAULTS = { show: true, seeThrough: true, effect: 'links', mouse: 'repulse', amount: 1, speed: 1, opacity: 0.6, color: '', frameRate: 0 };
 export const SETTING_KEYS = Object.keys(DEFAULTS);
+// The settings a workspace can have its own of. Show and See-through UI stay the same in every window,
+// as Background Images' do.
+export const LOOK_KEYS = SETTING_KEYS.filter((key) => key !== 'show' && key !== 'seeThrough');
 // The sliders' ranges; amount and speed multiply the effect's own.
 export const RANGES = { amount: [0.25, 3], speed: [0.25, 3], opacity: [0.05, 1] };
 

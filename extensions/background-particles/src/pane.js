@@ -20,6 +20,9 @@ const setting = (key, value) => toExtension({ type: 'setting', key, value });
 
 // The extension's last settings, e.g. { show: true, effect: 'links', amount: 1, color: '', ... }.
 let config = null;
+// Whether this workspace shows its own look, and whether a folder is open, so it can have one.
+let own = false;
+let workspace = false;
 // Stops the hellos to a page the pane couldn't add the script to (see the pageScript message).
 let stopGreeting = () => {};
 
@@ -34,6 +37,8 @@ element('frame-rate').addEventListener('change', (event) => setting('frameRate',
 // The picker sends input while it is dragged and change once it closes, which is when the setting is written.
 element('color').addEventListener('change', (event) => setting('color', event.target.value));
 element('reset-color').addEventListener('click', () => setting('color', ''));
+element('own').addEventListener('change', (event) => toExtension({ type: 'own', value: event.target.checked }));
+element('reset-own').addEventListener('click', () => toExtension({ type: 'resetOwn' }));
 
 // Each slider shows its value as a percentage while it moves, and writes the setting when let go.
 const SLIDERS = Object.keys(RANGES);
@@ -60,6 +65,10 @@ function render() {
   }
   setIfChanged(element('color'), 'value', config.color || effectColor(config.effect));
   setIfChanged(element('reset-color'), 'hidden', !config.color);
+  setIfChanged(element('own'), 'checked', own);
+  setIfChanged(element('own'), 'disabled', !workspace);
+  setIfChanged(element('reset-own'), 'hidden', !own);
+  setIfChanged(element('own-help'), 'textContent', workspace ? 'Off uses the default settings.' : 'Open a folder first.');
 }
 
 window.addEventListener('message', (event) => {
@@ -72,7 +81,7 @@ window.addEventListener('message', (event) => {
   // The extension's messages come from the webview host frame, this frame's real parent.
   if (!isChildFrame(event.source, window)) return;
   if (message?.type === 'state') {
-    config = message.config;
+    ({ config, own, workspace } = message);
     render();
     // The settings hold display values only, so they can go to the page without knowing its origin.
     window.top.postMessage({ source: PANE_SOURCE, config }, '*');

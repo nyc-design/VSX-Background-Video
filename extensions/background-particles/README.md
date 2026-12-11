@@ -8,13 +8,14 @@ Open **Background Particles** in the activity bar. The **Particles** pane has:
 
 - **Show particles**, which turns them on or off. `Ctrl+Alt+Shift+P` does the same, as do **Show Particles** and **Hide Particles** in the Command Palette.
 - **See-through UI**, which works like the other two extensions': on, the particles sit behind a transparent UI over the window's black (or the other extensions' pictures); off, they're drawn over the UI at their opacity. Either way they take no clicks or keys.
+- **Own particles for this workspace**, which gives the opened folder (or `.code-workspace` file) its own effect, mouse reaction, amount, speed, opacity, color and frame rate. They start as a copy of the default ones, and every other window keeps the defaults. Turning it off shows the defaults again and keeps the folder's own for next time. The reset button beside it replaces them with the defaults again, after asking. Show and See-through UI stay the same in every window, as in Background Images. A window with no folder always uses the defaults.
 - **Effect**: Constellation (points joined by lines when close), Stars, Snow or Fireflies.
 - **Mouse**: what the particles do near the pointer. Push away, Pull in, Draw lines, Grow, or Nothing.
 - **Amount**, **Speed** and **Opacity**. Amount and speed multiply the effect's own; the count also grows with the window's size.
 - **Color**, which replaces the effect's color. The reset button beside it goes back to the effect's.
 - **Frame rate**: Display rate (the default) draws on every frame the browser draws, so a 120 Hz display gets 120 frames a second in Chrome. Safari draws pages at 60 fps unless its **Prefer Page Rendering Updates near 60fps** feature flag (Settings, Feature Flags) is off. 60 fps and 30 fps cost less. The particles move at the same speed at any rate.
 
-Each control writes a `backgroundParticles.*` user setting, so the settings also live in the Settings editor and in `settings.json`, and a folder's workspace settings can override them.
+The default settings are the `backgroundParticles.*` user settings, so they also live in the Settings editor and in `settings.json`. A workspace's own are kept in the editor's storage for that folder (`User/workspaceStorage/<id>/state.vscdb`), so nothing is written into the folder.
 
 After installing, open the **Background Particles** view once in each open window; in code-server the pane adds the page script to that window, with no reload. VS Code Web and VS Code desktop offer one reload instead. Windows opened later load the script with the page. See [Editors](../../README.md#editors).
 
@@ -24,7 +25,7 @@ With the particles off, the page script only listens for a change of settings: t
 
 With them on, a worker moves and draws the particles on its own animation frames, so the page's main thread, which runs the editor, only passes on the pointer, the window's size and the settings. In headless Chromium on Linux at 1600×1000 with the default Constellation, the page's main thread spent about 0.3% more time busy than with the particles off. The worker's JavaScript took about 0.1 ms a frame, or 0.3 ms at amount 3. Through a 3-second block of the page's main thread, the worker kept drawing 60 frames a second with no gap over 17 ms, while the page drew none.
 
-The worker pauses while the tab is hidden. With a frame rate cap, a frame that comes up to 10% early still counts, because frame times jitter: a stricter cap would drop frames at random and stutter. So 60 fps on a 120 Hz display draws every second frame.
+Nothing pauses the particles on purpose. The browser stops a hidden page's animation frames, and the worker's with them, and starts them again by itself when the page shows, without waiting for the editor. The first frame after such a gap moves the particles only two frames' worth, so they carry on from where they were instead of jumping. Under a frame rate cap, a frame that comes up to 10% early still counts, because frame times jitter: a stricter cap would drop frames at random and stutter. So 60 fps on a 120 Hz display draws every second frame.
 
 [tsParticles](https://github.com/tsparticles/tsparticles) 4 was tried first. It draws on the page's main thread whenever the particles react to the pointer, so the particles stalled whenever the editor was busy. Its worker mode with interactivity is planned for 5.0 ([tsparticles#6029](https://github.com/tsparticles/tsparticles/issues/6029)).
 

@@ -21,6 +21,9 @@ vscode-textfield, vscode-single-select { width: 100%; }
 }
 .group { padding: 0 20px 8px; }
 .group vscode-label { display: block; padding: 8px 0 4px; }
+/* "Own … for this workspace" with its small reset button at the row's end, shown only while the workspace has its own. */
+.own-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 4px; }
+#reset-own[hidden] { display: none; }
 
 /* Section headers drawn like the view headers around this pane (chevron, bold title case, divider). */
 .section { border-top: 1px solid var(--vscode-sideBarSectionHeader-border, var(--vscode-widget-border, transparent)); }

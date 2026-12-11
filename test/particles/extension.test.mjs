@@ -99,6 +99,51 @@ test('Show or Hide Particles opens the pane this window never loaded, so the cha
   assert.deepEqual(state.executed.findLast((args) => args[0] === 'setContext'), ['setContext', 'backgroundParticles.enabled', false]);
 });
 
+// Gives the context an opened folder, whose editor storage holds the workspace's own look.
+function openFolder() {
+  state.workspaceFolders = [{ uri: { path: '/workspaces/app', scheme: 'file' } }];
+  context.storageUri = { fsPath: path.join(root, 'workspace-storage') };
+  const workspaceState = new Map();
+  context.workspaceState = { get: (key) => workspaceState.get(key), update: async (key, value) => { workspaceState.set(key, value); } };
+  return Buffer.from('/workspaces/app').toString('base64url');
+}
+
+test('a workspace\'s own look starts as the defaults, changes without touching them, and keeps itself while off', async () => {
+  const key = openFolder();
+  state.config['backgroundParticles.effect'] = 'stars';
+  const pane = await activateWithPane();
+  assert.equal(pane.posted.findLast((message) => message.type === 'state').workspace, true);
+  await pane.send({ type: 'own', value: true });
+  assert.equal(pane.posted.findLast((message) => message.type === 'state').own, true);
+  assert.equal(pane.lastConfig().effect, 'stars');
+
+  await pane.send({ type: 'setting', key: 'effect', value: 'snow' });
+  await pane.send({ type: 'setting', key: 'show', value: false });
+  assert.equal(state.config['backgroundParticles.effect'], 'stars');
+  assert.equal(state.config['backgroundParticles.show'], false, 'Show stays the same in every window');
+  assert.equal(readConfigFile(key).effect, 'snow');
+
+  await pane.send({ type: 'own', value: false });
+  assert.equal(readConfigFile(key).effect, 'stars');
+  await pane.send({ type: 'own', value: true });
+  assert.equal(readConfigFile(key).effect, 'snow');
+
+  // Reset asks first, then starts the workspace's look over from the defaults.
+  state.warningChoice = 'Reset';
+  await pane.send({ type: 'resetOwn' });
+  assert.equal(state.warnings.length, 1);
+  assert.equal(readConfigFile(key).effect, 'stars');
+});
+
+test('a window with no folder can\'t have its own look', async () => {
+  const pane = await activateWithPane();
+  assert.equal(pane.posted.findLast((message) => message.type === 'state').workspace, false);
+  await pane.send({ type: 'own', value: true });
+  assert.equal(pane.posted.findLast((message) => message.type === 'state').own, false);
+  await pane.send({ type: 'setting', key: 'effect', value: 'snow' });
+  assert.equal(state.config['backgroundParticles.effect'], 'snow');
+});
+
 test('Remove from Editor takes out the script and its files, and the next change puts them back', async () => {
   const pane = await activateWithPane();
   await state.registered['backgroundParticles.uninstall']();

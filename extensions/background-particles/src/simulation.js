@@ -23,8 +23,9 @@ const ATTRACT_STOP = 4;
 const BUBBLE_RATE = 8;
 // A twinkle of 1 sweeps this much opacity a second.
 const TWINKLE_PER_SECOND = 0.6;
-// A longer step (after a stall or a hidden tab) moves the particles only this far, so they don't jump.
-const MAX_STEP_SECONDS = 0.1;
+// The first frame after a gap (a hidden tab, another window in front, a busy moment) moves the particles
+// only two 60 Hz frames' worth, so they carry on from where they were instead of jumping.
+const MAX_STEP_SECONDS = 1 / 30;
 // Opacities are drawn in this many steps, so a frame strokes one path per step instead of one per line.
 const ALPHA_STEPS = 20;
 
@@ -246,10 +247,6 @@ export function createFramePacer() {
       const seconds = (now - drawnAt) / 1000;
       drawnAt = now;
       return seconds;
-    },
-    // Starts counting again, as after a hidden tab.
-    reset() {
-      drawnAt = null;
     },
   };
 }

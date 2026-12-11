@@ -5,7 +5,7 @@
 //  - a page that hears of one saves it to localStorage, and the browser tells its other windows on the same folder;
 //  - the page reads its file again when the tab or window comes back.
 // The particles move and draw in a worker (particles-worker.js), so the page only posts the settings, its
-// size, the pointer and whether it shows. With the particles off, there is no worker and no listener for those.
+// size and the pointer. With the particles off, there is no worker and no listener for those.
 import { PAGE_SOURCE, PANE_SOURCE, WORKER_POLICY, normalizeConfig } from './common.js';
 import { createSeeThrough } from '../../../shared/page/see-through.js';
 import { startWorker } from '../../../shared/page/start-worker.js';
@@ -37,16 +37,15 @@ let shownConfig = '';
 
 const post = (message) => worker.postMessage(message);
 const pageSize = () => ({ width: window.innerWidth, height: window.innerHeight, pixelRatio: window.devicePixelRatio });
-// The worker learns of the page's size, pointer and visibility only while the particles show.
+// The worker learns of the page's size and pointer only while the particles show.
 const onResize = () => post({ type: 'size', size: pageSize() });
 const onPointerMove = (event) => post({ type: 'pointer', x: event.clientX, y: event.clientY });
 // The pointer leaving the page, or moving into an extension's pane (another document), has no related target.
 const onPointerOut = (event) => { if (!event.relatedTarget) post({ type: 'pointer', x: null, y: null }); };
-const onVisibility = () => post({ type: 'visible', visible: !document.hidden });
 // Captured, so a part of the workbench that stops a pointer event doesn't hide the pointer from the particles.
 const LISTEN = { capture: true, passive: true };
 /** @type {Array<[EventTarget, string, EventListener]>} */
-const listeners = [[window, 'resize', onResize], [window, 'pointermove', onPointerMove], [document, 'pointerout', onPointerOut], [document, 'visibilitychange', onVisibility]];
+const listeners = [[window, 'resize', onResize], [window, 'pointermove', onPointerMove], [document, 'pointerout', onPointerOut]];
 
 function stop() {
   for (const [target, type, listener] of listeners) target.removeEventListener(type, listener, LISTEN);
@@ -68,7 +67,6 @@ function start(config) {
     worker.onerror = (event) => console.error('background-particles worker:', event.message);
     worker.postMessage({ type: 'start', canvas, size: pageSize(), config }, [canvas]);
     for (const [target, type, listener] of listeners) target.addEventListener(type, listener, LISTEN);
-    if (document.hidden) onVisibility();
   } else {
     post({ type: 'config', config });
   }

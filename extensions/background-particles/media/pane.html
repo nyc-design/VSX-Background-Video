@@ -18,6 +18,11 @@
   <details class="section" open>
     <summary><span class="codicon codicon-chevron-right"></span>Particles</summary>
     <div class="group">
+      <div class="own-row">
+        <vscode-checkbox id="own" label="Own particles for this workspace"></vscode-checkbox>
+        <vscode-toolbar-button id="reset-own" icon="discard" label="Reset to the default settings" title="Reset to the default settings" hidden></vscode-toolbar-button>
+      </div>
+      <div id="own-help" class="help"></div>
       <vscode-label for="effect">Effect</vscode-label>
       <vscode-single-select id="effect"></vscode-single-select>
       <vscode-label for="mouse">Mouse</vscode-label>

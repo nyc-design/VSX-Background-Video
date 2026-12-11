@@ -1,6 +1,8 @@
 // Background Particles' worker: it owns the canvas (an OffscreenCanvas from page.js) and draws on its own
 // animation frames, so a busy editor doesn't hold up the particles and the particles cost the editor nothing.
-// The page posts what only it can see: the settings, the window's size, the pointer and whether the tab shows.
+// The page posts what only it can see: the settings, the window's size and the pointer. Nothing here pauses:
+// the browser stops the worker's animation frames while the page is hidden and starts them again by itself
+// when it shows, without waiting for the page's main thread, which is busy redrawing the editor right then.
 import { createFramePacer, createParticles } from './simulation.js';
 
 // A browser without requestAnimationFrame in workers gets a 60 fps timer instead.
@@ -13,7 +15,6 @@ const pacer = createFramePacer();
 let canvas = null;
 let context = null;
 let frameRate = 0;
-let visible = true;
 let frameRequested = false;
 
 function resize({ width, height, pixelRatio }) {
@@ -25,7 +26,6 @@ function resize({ width, height, pixelRatio }) {
 
 function frame(now) {
   frameRequested = false;
-  if (!visible) return;
   requestFrame();
   const seconds = pacer.next(now, frameRate);
   if (seconds === null) return;
@@ -50,10 +50,5 @@ self.onmessage = ({ data }) => {
   }
   if (data.type === 'size') resize(data.size);
   if (data.type === 'pointer') particles.point(data.x, data.y);
-  if (data.type === 'visible') {
-    visible = data.visible;
-    // A step after a hidden spell counts from the next frame, not from before it.
-    if (visible) pacer.reset();
-  }
-  if (canvas && visible) requestFrame();
+  if (canvas) requestFrame();
 };

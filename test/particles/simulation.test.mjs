@@ -52,7 +52,7 @@ test('the count follows the effect, the amount and the window\'s area, and keeps
   assert.notEqual(particles.particles[0], first);
 });
 
-test('a step moves the particles at the same pace at any frame rate, and caps a long step', () => {
+test('a step moves the particles at the same pace at any frame rate, and a gap moves them two frames\' worth', () => {
   const at60 = particlesFor({});
   const at120 = particlesFor({});
   for (let frame = 0; frame < 60; frame += 1) at60.step(1 / 60);
@@ -62,8 +62,9 @@ test('a step moves the particles at the same pace at any frame rate, and caps a 
   });
   const stalled = particlesFor({});
   const capped = particlesFor({});
+  // A hidden tab or another window in front stops the frames for seconds; the first one after it doesn't jump.
   stalled.step(5);
-  capped.step(0.1);
+  capped.step(2 / 60);
   assert.deepEqual(stalled.particles.map((p) => p.x), capped.particles.map((p) => p.x));
 });
 
@@ -94,8 +95,7 @@ test('push away clears a circle around the pointer, pull in gathers particles to
 test('grow swells particles near the pointer and lets them shrink back once it leaves', () => {
   const particles = particlesFor({ mouse: 'bubble', amount: 3 });
   particles.point(960, 540);
-  particles.step(0.1);
-  particles.step(0.1);
+  for (let frame = 0; frame < 15; frame += 1) particles.step(1 / 60);
   assert.ok(particles.particles.some((p) => p.grown > 0.5));
   particles.point(null, null);
   for (let frame = 0; frame < 120; frame += 1) particles.step(1 / 60);
@@ -161,10 +161,11 @@ test('the pacer draws every frame at the display rate, and a steady share of the
   assert.equal(framesDrawn(1000 / 60.5, 60), 1200);
 });
 
-test('the pacer counts the first frame after a reset from zero', () => {
+test('the pacer draws the first frame after a gap at once, under a cap too', () => {
   const pacer = createFramePacer();
-  pacer.next(0, 0);
-  assert.equal(pacer.next(1000 / 60, 0), 1 / 60);
-  pacer.reset();
-  assert.equal(pacer.next(10_000, 0), 0);
+  assert.equal(pacer.next(0, 60), 0);
+  assert.equal(pacer.next(1000 / 60, 60), 1 / 60);
+  assert.equal(pacer.next(5000, 60), (5000 - 1000 / 60) / 1000);
+  assert.equal(pacer.next(5000 + 1000 / 120, 60), null);
+  assert.notEqual(pacer.next(5000 + 1000 / 60, 60), null);
 });
