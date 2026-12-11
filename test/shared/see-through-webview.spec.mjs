@@ -55,3 +55,41 @@ test('a webview keeps text that is colored with a cleared surface', async ({ pag
   await set('images', false);
   expect(await shown()).toEqual(before);
 });
+
+test.describe('with a dark preference', () => {
+  test.use({ colorScheme: 'dark' });
+
+  test('a webview whose root asks for a dark color-scheme shows the picture, not the browser\'s dark backdrop', async ({ page }) => {
+    const bundle = await build({ entryPoints: ['shared/page/see-through.js'], bundle: true, format: 'iife', globalName: 'seeThroughModule', write: false });
+    await page.goto('/healthz');
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    await page.evaluate(async () => {
+      document.body.style.margin = '0';
+      // Stands for the picture under the workbench.
+      const picture = document.createElement('div');
+      picture.style.cssText = 'position: fixed; inset: 0; z-index: -1; background: rgb(255, 0, 0);';
+      document.body.append(picture);
+      const host = document.createElement('iframe');
+      host.className = 'webview';
+      host.style.cssText = 'border: 0; width: 200px; height: 200px;';
+      document.body.append(host);
+      host.contentDocument.body.style.margin = '0';
+      const frame = host.contentDocument.createElement('iframe');
+      frame.style.cssText = 'border: 0; width: 200px; height: 200px;';
+      // As Code Feedback's notes view does. A loaded document, because the browser gives the empty
+      // document a new frame starts with no backdrop.
+      frame.srcdoc = '<html style="--vscode-sideBar-background: #252526"><head><style>:root { color-scheme: light dark; }</style></head><body>notes</body></html>';
+      const loaded = new Promise((resolve) => frame.addEventListener('load', resolve, { once: true }));
+      host.contentDocument.body.append(frame);
+      await loaded;
+      window.seeThrough = window.seeThroughModule.createSeeThrough('video');
+    });
+    // Whether the webview shows the picture: its pixel matches the picture's beside it.
+    const pixel = (x, y) => page.screenshot({ clip: { x, y, width: 1, height: 1 } });
+    const showsThrough = async () => (await pixel(100, 100)).equals(await pixel(250, 250));
+
+    expect(await showsThrough()).toBe(false);
+    await page.evaluate(() => window.seeThrough.set(true, new Set(['fullscreen'])));
+    expect(await showsThrough()).toBe(true);
+  });
+});

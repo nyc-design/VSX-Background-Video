@@ -57,7 +57,7 @@ The workbench parts (editor, side bar, panel, tabs) become fully transparent. Ev
 A widget an extension or a VS Code update adds uses the same variables, so it follows the rule without changes. The rules are rebuilt when the theme changes.
 Borders keep the panes apart, and syntax colors keep your theme's colors.
 Opacity then works as the video's brightness. Apart from the terminal color below, this only changes CSS in the page; your theme is untouched.
-It also clears the backgrounds of extension panes (webviews such as Pokechi), which code-server serves from the editor's own origin. VS Code Web serves webviews from another origin, so those keep their colors.
+It also clears the backgrounds of extension panes (webviews such as Pokechi), which code-server serves from the editor's own origin. VS Code Web serves webviews from another origin, so those keep their colors. A pane that asks for a dark color scheme (for example `color-scheme: light dark` on a Mac in dark mode) would otherwise get an opaque dark backdrop from the browser, so See-through sets that pane back to the default scheme while it is on.
 The tab strips of the editor, the side bars and the panel keep the theme's strip color, half clear, and the selected tab is drawn in its part's own color on top, so it still stands out.
 A pane may use a cleared color for text: V-NOC's tooltip is light, with text in the editor's background color. Such text keeps the theme's own color, so it stays readable.
 The minimap and the overview ruler beside the scroll bar paint their background color into canvases, so an SVG filter keys that color out and keeps the code and the marks.
