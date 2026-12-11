@@ -38,5 +38,10 @@ test('the pointer is followed on the window, never on the layer, and Nothing tur
 
 test('show, see-through and opacity leave the options alone, so changing them doesn\'t restart the particles', () => {
   assert.deepEqual(particleOptions({ ...DEFAULTS, show: false, seeThrough: false, opacity: 0.1 }), particleOptions(DEFAULTS));
-  assert.equal(particleOptions({ ...DEFAULTS, frameRate: 60 }).fpsLimit, 60);
+});
+
+test('the display rate draws every frame, and a cap sits above its rate so early frames aren\'t dropped', () => {
+  assert.equal(particleOptions(DEFAULTS).fpsLimit, 1000);
+  assert.equal(particleOptions({ ...DEFAULTS, frameRate: 60 }).fpsLimit, 66);
+  assert.equal(particleOptions({ ...DEFAULTS, frameRate: 30 }).fpsLimit, 33);
 });

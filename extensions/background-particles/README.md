@@ -12,7 +12,7 @@ Open **Background Particles** in the activity bar. The **Particles** pane has:
 - **Mouse**: what the particles do near the pointer. Push away, Pull in, Draw lines, Grow, or Nothing.
 - **Amount**, **Speed** and **Opacity**. Amount and speed multiply the effect's own; the count also grows with the window's size.
 - **Color**, which replaces the effect's color. The reset button beside it goes back to the effect's.
-- **Frame rate**, 30 or 60 frames a second. 60 is smoother and costs the page more.
+- **Frame rate**: Display rate (the default) draws on every frame the browser draws, so a 120 Hz display gets 120 frames a second in Chrome. Safari draws pages at 60 fps unless its **Prefer Page Rendering Updates near 60fps** feature flag (Settings, Feature Flags) is off. 60 fps and 30 fps cost less. The particles move at the same speed at any rate.
 
 Each control writes a `backgroundParticles.*` user setting, so the settings also live in the Settings editor and in `settings.json`, and a folder's workspace settings can override them.
 
@@ -21,8 +21,10 @@ After installing, open the **Background Particles** view once in each open windo
 ## Cost
 
 With the particles off, the page script only listens for a change: tsParticles isn't even loaded, and nothing runs on a timer.
-With them on, tsParticles draws each frame on the page's main thread, at the frame rate you pick, and pauses with the browser's animation frames while the tab is hidden.
-In headless Chromium on Linux (software drawing, 1600×1000), the default Constellation at 30 fps added about 6% of the main thread's time to an idle editor. At 60 fps, or at three times the amount, it added 8% to 10% while the pointer moved.
+With them on, tsParticles draws each frame on the page's main thread, and pauses with the browser's animation frames while the tab is hidden.
+In headless Chromium on Linux (software drawing, 1600×1000, 60 Hz), the default Constellation added about 8% of the main thread's time to an idle editor, about 1.3 ms a frame. Twice the frames cost about twice that, so expect about 16% at 120 Hz with the same drawing speed; a Mac's GPU-backed canvas should draw faster, which hasn't been measured.
+
+tsParticles skips a frame that arrives even slightly early for its frame cap, and browser frame times jitter, so a cap equal to the display's rate dropped frames at random: a 60 fps cap drew only 39 frames a second at 60 Hz, unevenly. The caps are therefore set 10% above their rate (66 for 60 fps, 33 for 30 fps), which drew a steady 59 and 30, and Display rate sets no cap.
 
 tsParticles 4 can draw from a Worker through an OffscreenCanvas, but its mouse reactions don't work there yet. Its maintainers plan Worker support with interactivity for 5.0 ([tsparticles#6029](https://github.com/tsparticles/tsparticles/issues/6029)). When that ships, the page can hand the canvas to a Worker without changing the settings.
 

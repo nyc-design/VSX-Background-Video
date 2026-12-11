@@ -164,9 +164,10 @@
         },
         "backgroundParticles.frameRate": {
           "type": "number",
-          "enum": [30, 60],
-          "default": 30,
-          "description": "How many times a second the particles are drawn. 60 is smoother and costs the page more."
+          "enum": [0, 60, 30],
+          "enumDescriptions": ["Every frame the browser draws, which is the display's refresh rate. Safari draws pages at 60 fps unless its \"Prefer Page Rendering Updates near 60fps\" feature flag is off.", "At most 60 frames a second.", "At most 30 frames a second, which costs the least."],
+          "default": 0,
+          "description": "How many times a second the particles are drawn. The particles move at the same speed at any rate."
         }
       }
     }

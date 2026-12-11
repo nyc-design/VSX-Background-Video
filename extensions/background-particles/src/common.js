@@ -8,10 +8,12 @@ export const PAGE_SOURCE = 'background-particles-page';
 // The effects and mouse reactions, with their names in the pane.
 export const EFFECTS = { links: 'Constellation', stars: 'Stars', snow: 'Snow', fireflies: 'Fireflies' };
 export const MOUSE_MODES = { repulse: 'Push away', attract: 'Pull in', grab: 'Draw lines', bubble: 'Grow', none: 'Nothing' };
-export const FRAME_RATES = { 30: '30 fps', 60: '60 fps' };
+// 0 draws on every frame the browser offers, which is the display's refresh rate (Safari offers 60 unless
+// its "Prefer Page Rendering Updates near 60fps" feature flag is off).
+export const FRAME_RATES = { 0: 'Display rate', 60: '60 fps', 30: '30 fps' };
 
 // The settings under backgroundParticles.*, with their defaults. color '' keeps the effect's own color.
-export const DEFAULTS = { show: true, seeThrough: true, effect: 'links', mouse: 'repulse', amount: 1, speed: 1, opacity: 0.6, color: '', frameRate: 30 };
+export const DEFAULTS = { show: true, seeThrough: true, effect: 'links', mouse: 'repulse', amount: 1, speed: 1, opacity: 0.6, color: '', frameRate: 0 };
 export const SETTING_KEYS = Object.keys(DEFAULTS);
 // The sliders' ranges; amount and speed multiply the effect's own.
 export const RANGES = { amount: [0.25, 3], speed: [0.25, 3], opacity: [0.05, 1] };
@@ -56,6 +58,13 @@ const modes = (color) => ({
   bubble: { distance: 160, size: 6, opacity: 1, duration: 2 },
 });
 
+// tsParticles' fpsLimit for a frame rate. tsParticles skips any frame that comes even slightly before
+// 1/fpsLimit after the last one, and browser frame times jitter, so a cap equal to the display's rate drops
+// frames at random, which stutters. A cap 10% above the rate keeps every frame at that rate, e.g. 33 on a
+// 120 Hz display draws every fourth frame for a steady 30. The display rate needs no cap at all.
+const NO_CAP_FPS = 1000;
+const fpsLimit = (frameRate) => (frameRate ? Math.round(frameRate * 1.1) : NO_CAP_FPS);
+
 // tsParticles options for config (normalized). show, seeThrough and opacity aren't in them: the page
 // applies those to its layer, so changing one doesn't restart the particles.
 export function particleOptions(config) {
@@ -63,7 +72,7 @@ export function particleOptions(config) {
   const color = config.color || effect.color;
   return {
     fullScreen: { enable: false },
-    fpsLimit: config.frameRate,
+    fpsLimit: fpsLimit(config.frameRate),
     // Focus moves into webviews (extension panes) often, which blurs the page, so the particles keep moving.
     pauseOnBlur: false,
     detectRetina: true,
