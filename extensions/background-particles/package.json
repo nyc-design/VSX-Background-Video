@@ -1,7 +1,7 @@
 {
   "name": "background-particles",
   "displayName": "Background Particles",
-  "description": "Draws moving particles behind the editor (or over it) in code-server, VS Code Web and VS Code desktop, which react to the mouse. Built on tsParticles.",
+  "description": "Draws moving particles behind the editor (or over it) in code-server, VS Code Web and VS Code desktop, which react to the mouse. They are drawn in a worker, so a busy editor doesn't stall them.",
   "version": "0.1.0",
   "icon": "media/logo.png",
   "publisher": "nyc-design",

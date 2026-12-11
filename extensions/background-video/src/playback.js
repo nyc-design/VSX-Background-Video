@@ -8,6 +8,7 @@
 // time to wall time, which the worker runs on by itself.
 
 import { WORKER_POLICY } from './common.js';
+import { startWorker } from '../../../shared/page/start-worker.js';
 
 // Starting, or running dry, waits until this much sound is decoded.
 const AUDIO_START_SECONDS = 0.5;
@@ -17,34 +18,13 @@ const VIDEO_START_WAIT_MS = 3000;
 // While playing, how often the clock checks that decoded audio still covers it, and re-posts the mapping.
 const FOLLOW_MS = 250;
 const WORKER_URL = new URL('./engine-worker.js', import.meta.url);
-/** @type {WorkerOptions} */
-const WORKER_OPTIONS = { type: 'module', name: 'background-video' };
-
-// Starts the engine Worker. A browser takes its URL as it is. The desktop app's page refuses a plain
-// URL with a TypeError, so there the URL comes from the WORKER_POLICY Trusted Types policy, which
-// makes this one URL only. A policy can be created once, so it is kept.
-let workerPolicy = null;
-function startWorker() {
-  try {
-    return new Worker(WORKER_URL, WORKER_OPTIONS);
-  } catch (error) {
-    if (!(error instanceof TypeError) || !globalThis.trustedTypes) throw error;
-    workerPolicy ??= globalThis.trustedTypes.createPolicy(WORKER_POLICY, {
-      createScriptURL(url) {
-        if (url !== WORKER_URL.href) throw new TypeError(`${WORKER_POLICY} only makes the engine worker's URL`);
-        return url;
-      },
-    });
-    return new Worker(workerPolicy.createScriptURL(WORKER_URL.href), WORKER_OPTIONS);
-  }
-}
 
 // Opens url in a new engine Worker drawing to its own canvas, player.surface (sized for area, { rect, fit }).
 // audio is { context, output }: the page's AudioContext and the node sound goes to.
 // onChange is called when playback starts or stops, including at the end of the film.
 export async function createPlayer({ url, authorization, audio, area, signal, onError, onChange, onNotice }) {
   const { context } = audio;
-  const worker = startWorker();
+  const worker = startWorker(WORKER_URL, { policyName: WORKER_POLICY, name: 'background-video' });
   const send = (message, transfer) => worker.postMessage(message, transfer);
   let opened;
   const openedPromise = new Promise((resolve, reject) => { opened = { resolve, reject }; });

@@ -1,6 +1,6 @@
 # Background Particles
 
-Draws moving particles behind the editor in code-server, VS Code Web and VS Code desktop, and they react to the mouse pointer. It's built on [tsParticles](https://github.com/tsparticles/tsparticles). It works on its own or alongside [Background Video](../background-video/README.md) and [Background Images](../background-images/README.md): the particles drift over their pictures.
+Draws moving particles behind the editor in code-server, VS Code Web and VS Code desktop, and they react to the mouse pointer. They are drawn in a worker, so a busy editor doesn't stall them. It works on its own or alongside [Background Video](../background-video/README.md) and [Background Images](../background-images/README.md): the particles drift over their pictures.
 
 ## Use
 
@@ -20,19 +20,21 @@ After installing, open the **Background Particles** view once in each open windo
 
 ## Cost
 
-With the particles off, the page script only listens for a change: tsParticles isn't even loaded, and nothing runs on a timer.
-With them on, tsParticles draws each frame on the page's main thread, and pauses with the browser's animation frames while the tab is hidden.
-In headless Chromium on Linux (software drawing, 1600×1000, 60 Hz), the default Constellation added about 8% of the main thread's time to an idle editor, about 1.3 ms a frame. Twice the frames cost about twice that, so expect about 16% at 120 Hz with the same drawing speed; a Mac's GPU-backed canvas should draw faster, which hasn't been measured.
+With the particles off, the page script only listens for a change of settings: there is no worker, and nothing runs on a timer.
 
-tsParticles skips a frame that arrives even slightly early for its frame cap, and browser frame times jitter, so a cap equal to the display's rate dropped frames at random: a 60 fps cap drew only 39 frames a second at 60 Hz, unevenly. The caps are therefore set 10% above their rate (66 for 60 fps, 33 for 30 fps), which drew a steady 59 and 30, and Display rate sets no cap.
+With them on, a worker moves and draws the particles on its own animation frames, so the page's main thread, which runs the editor, only passes on the pointer, the window's size and the settings. In headless Chromium on Linux at 1600×1000 with the default Constellation, the page's main thread spent about 0.3% more time busy than with the particles off. The worker's JavaScript took about 0.1 ms a frame, or 0.3 ms at amount 3. Through a 3-second block of the page's main thread, the worker kept drawing 60 frames a second with no gap over 17 ms, while the page drew none.
 
-tsParticles 4 can draw from a Worker through an OffscreenCanvas, but its mouse reactions don't work there yet. Its maintainers plan Worker support with interactivity for 5.0 ([tsparticles#6029](https://github.com/tsparticles/tsparticles/issues/6029)). When that ships, the page can hand the canvas to a Worker without changing the settings.
+The worker pauses while the tab is hidden. With a frame rate cap, a frame that comes up to 10% early still counts, because frame times jitter: a stricter cap would drop frames at random and stutter. So 60 fps on a 120 Hz display draws every second frame.
+
+[tsParticles](https://github.com/tsparticles/tsparticles) 4 was tried first. It draws on the page's main thread whenever the particles react to the pointer, so the particles stalled whenever the editor was busy. Its worker mode with interactivity is planned for 5.0 ([tsparticles#6029](https://github.com/tsparticles/tsparticles/issues/6029)).
 
 ## How it works
 
-- The extension copies its page script (about 15 KB, plus about 150 KB of tsParticles that loads only when the particles show) into `out/vs/code/browser/workbench/background-particles/` (`electron-browser` in VS Code desktop) and adds a `<script>` tag to `workbench.html`. See [Page scripts without a reload](../../README.md#page-scripts-without-a-reload).
+- The extension copies its page script (about 20 KB in all) into `out/vs/code/browser/workbench/background-particles/` (`electron-browser` in VS Code desktop) and adds a `<script>` tag to `workbench.html`. See [Page scripts without a reload](../../README.md#page-scripts-without-a-reload).
 - Each window's settings go to `background-particles-config/<window key>.json` next to `workbench.html`, or `default.json` for a window with no folder. The window key is the folder's path in base64url, which the page also knows. The page reads that file when it loads and when its tab or window comes back, and its own pane passes a change on at once.
-- The particles draw in a full-window layer with `pointer-events: none`, which follows the pointer through the page's own `mousemove` events (`detectsOn: 'window'`). The pointer isn't followed over an extension's pane, whose frame keeps its own events.
-- Showing, See-through and opacity only restyle the layer. Any other change reloads the particles with the new options.
+- The particles draw in a full-window canvas with `pointer-events: none`. The page hands the canvas to `particles-worker.js` once (`transferControlToOffscreen`), and passes on its own `pointermove` events. The pointer isn't followed over an extension's pane, whose frame keeps its own events.
+- `simulation.js` moves and draws the particles, and the tests run it as it is. It draws all lines and dots of one opacity as one path, and joins the Constellation's particles through a grid, so a frame's cost grows with the number of particles rather than its square.
+- Showing, See-through and opacity only restyle the canvas. A new effect starts new particles; the other settings change the particles already moving.
+- VS Code desktop's page only starts a worker through a Trusted Types policy, so the extension lists `backgroundParticles` in `workbench.html`'s policies, as Background Video does with its own.
 - See-through UI clears the theme's backgrounds over the whole window, with the same rules as the other two extensions (`shared/page/see-through.js`), and sets a transparent `terminal.background` for the current theme.
 - **Background Particles: Remove from Editor** removes the tag, the script and the settings files. Changing a setting adds them back.

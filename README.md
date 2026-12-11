@@ -4,7 +4,7 @@ Three editor extensions for code-server, VS Code Web and VS Code desktop that dr
 
 - [Background Video](extensions/background-video/README.md) (`nyc-design.background-video`) plays a video. Each window plays its own.
 - [Background Images](extensions/background-images/README.md) (`nyc-design.background-images`) shows pictures behind any part of the editor. Every window shows the same ones, unless a folder is given its own.
-- [Background Particles](extensions/background-particles/README.md) (`nyc-design.background-particles`) draws moving particles, built on tsParticles, which react to the mouse pointer.
+- [Background Particles](extensions/background-particles/README.md) (`nyc-design.background-particles`) draws moving particles in a worker, which react to the mouse pointer.
 
 They install separately and don't depend on each other. Each page script keeps its own see-through stylesheet, which only clears the parts its own pictures cover, so a part stays clear while any of them covers it.
 Their layers are ordered by fixed levels in `shared/page/z-index.js`: behind the UI, a full-window image, a part's image, the video, then the particles. Version 0.12.4 of Video and 0.3.4 of Images moved to these levels, so update all three together.

@@ -4,9 +4,11 @@
 //  - this window's pane passes it on at once;
 //  - a page that hears of one saves it to localStorage, and the browser tells its other windows on the same folder;
 //  - the page reads its file again when the tab or window comes back.
-// With the particles off, nothing runs and tsParticles isn't loaded.
-import { PAGE_SOURCE, PANE_SOURCE, normalizeConfig, particleOptions } from './common.js';
+// The particles move and draw in a worker (particles-worker.js), so the page only posts the settings, its
+// size, the pointer and whether it shows. With the particles off, there is no worker and no listener for those.
+import { PAGE_SOURCE, PANE_SOURCE, WORKER_POLICY, normalizeConfig } from './common.js';
 import { createSeeThrough } from '../../../shared/page/see-through.js';
+import { startWorker } from '../../../shared/page/start-worker.js';
 import { Z_INDEX } from '../../../shared/page/z-index.js';
 import { isOwnPane } from '../../../shared/frames.js';
 import { resolveWindowKey } from '../../../shared/page/window-key.js';
@@ -17,8 +19,8 @@ const EXTENSION_ID = __EXTENSION_ID__;
 const REFETCH_MS = 2000;
 // The extension host may write the file a moment after the page read it, so the page reads it once more this long after.
 const SECOND_READ_MS = 1500;
-// The tsParticles container's id, which is also the layer's.
 const LAYER_ID = 'background-particles';
+const WORKER_URL = new URL('./particles-worker.js', import.meta.url);
 // See-through UI clears the whole window, because the particles cover all of it.
 const FULL_WINDOW = new Set(['fullscreen']);
 
@@ -27,44 +29,51 @@ const CONFIG_URL = new URL(`../background-particles-config/${windowKey}.json`, i
 const STORAGE_KEY = `background-particles:config:${windowKey}`;
 const seeThrough = createSeeThrough('particles', new URL('../background-particles-colors/', import.meta.url));
 
-// The layer the particles draw in; the canvas tsParticles makes inside it takes no clicks either.
+// The canvas the worker draws in, which takes no clicks, and the worker.
 let layer = null;
-let container = null;
-// The settings shown and the tsParticles options they gave, as JSON, so an unchanged one does nothing.
+let worker = null;
+// The settings shown, as JSON, so an unchanged one does nothing.
 let shownConfig = '';
-let shownOptions = '';
-// Counts loads, so a load that finishes after a newer change is thrown away.
-let loads = 0;
+
+const post = (message) => worker.postMessage(message);
+const pageSize = () => ({ width: window.innerWidth, height: window.innerHeight, pixelRatio: window.devicePixelRatio });
+// The worker learns of the page's size, pointer and visibility only while the particles show.
+const onResize = () => post({ type: 'size', size: pageSize() });
+const onPointerMove = (event) => post({ type: 'pointer', x: event.clientX, y: event.clientY });
+// The pointer leaving the page, or moving into an extension's pane (another document), has no related target.
+const onPointerOut = (event) => { if (!event.relatedTarget) post({ type: 'pointer', x: null, y: null }); };
+const onVisibility = () => post({ type: 'visible', visible: !document.hidden });
+// Captured, so a part of the workbench that stops a pointer event doesn't hide the pointer from the particles.
+const LISTEN = { capture: true, passive: true };
+/** @type {Array<[EventTarget, string, EventListener]>} */
+const listeners = [[window, 'resize', onResize], [window, 'pointermove', onPointerMove], [document, 'pointerout', onPointerOut], [document, 'visibilitychange', onVisibility]];
 
 function stop() {
-  loads += 1;
-  container?.destroy();
-  container = null;
+  for (const [target, type, listener] of listeners) target.removeEventListener(type, listener, LISTEN);
+  worker?.terminate();
+  worker = null;
   layer?.remove();
   layer = null;
-  shownOptions = '';
 }
 
-async function start(config) {
+function start(config) {
   if (!layer) {
-    layer = document.createElement('div');
+    layer = document.createElement('canvas');
     layer.id = LAYER_ID;
-    layer.style.cssText = 'position:fixed;inset:0;pointer-events:none;';
+    layer.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;pointer-events:none;';
     document.body.append(layer);
+    // The canvas is handed over once: from now on only the worker draws in it.
+    const canvas = layer.transferControlToOffscreen();
+    worker = startWorker(WORKER_URL, { policyName: WORKER_POLICY, name: 'background-particles' });
+    worker.onerror = (event) => console.error('background-particles worker:', event.message);
+    worker.postMessage({ type: 'start', canvas, size: pageSize(), config }, [canvas]);
+    for (const [target, type, listener] of listeners) target.addEventListener(type, listener, LISTEN);
+    if (document.hidden) onVisibility();
+  } else {
+    post({ type: 'config', config });
   }
-  // Show, see-through and opacity change the layer only, so the particles keep their places.
+  // See-through and opacity restyle the canvas only.
   Object.assign(layer.style, { zIndex: config.seeThrough ? Z_INDEX.particles : Z_INDEX.overParticles, opacity: String(config.opacity) });
-  const options = JSON.stringify(particleOptions(config));
-  if (options === shownOptions) return;
-  shownOptions = options;
-  const load = ++loads;
-  const { particlesEngine } = await import('./engine.js');
-  const engine = await particlesEngine();
-  if (load !== loads) return;
-  // A load with the same id replaces the container before it.
-  const loaded = await engine.load({ id: LAYER_ID, element: layer, options: JSON.parse(options) });
-  if (load === loads) container = loaded ?? null;
-  else if (loaded && !loaded.destroyed) loaded.destroy();
 }
 
 // Shows raw settings, e.g. { show: true, effect: 'snow', ... }, if they changed.
