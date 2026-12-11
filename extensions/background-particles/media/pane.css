@@ -1,0 +1,9 @@
+/* The Background Particles pane's own parts; the shared look is in shared/pane/base.css. */
+/* The color well with its small reset button, shown only while a color is set. */
+.color-row { display: flex; align-items: center; gap: 4px; }
+#color { width: 32px; height: 20px; padding: 0; border: 1px solid var(--vscode-widget-border, transparent); background: none; cursor: pointer; }
+#reset-color[hidden] { display: none; }
+.status { margin: 6px 0 0; color: var(--vscode-descriptionForeground); white-space: pre-wrap; }
+.status:empty { display: none; }
+.help { margin-left: 0; }
+.group vscode-checkbox + .help { margin-left: 22px; }

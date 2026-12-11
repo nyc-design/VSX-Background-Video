@@ -1,19 +1,22 @@
 # VSX-Background-Video
 
-Two editor extensions for code-server, VS Code Web and VS Code desktop that draw behind your code:
+Three editor extensions for code-server, VS Code Web and VS Code desktop that draw behind your code:
 
 - [Background Video](extensions/background-video/README.md) (`nyc-design.background-video`) plays a video. Each window plays its own.
 - [Background Images](extensions/background-images/README.md) (`nyc-design.background-images`) shows pictures behind any part of the editor. Every window shows the same ones, unless a folder is given its own.
+- [Background Particles](extensions/background-particles/README.md) (`nyc-design.background-particles`) draws moving particles in a worker, which react to the mouse pointer.
 
-They install separately and don't depend on each other. Each page script keeps its own see-through stylesheet, which only clears the parts its own pictures cover, so a part stays clear while either covers it.
+They install separately and don't depend on each other. Each page script keeps its own see-through stylesheet, which only clears the parts its own pictures cover, so a part stays clear while any of them covers it.
+Their layers are ordered by fixed levels in `shared/page/z-index.js`: behind the UI, a full-window image, a part's image, the video, then the particles. Version 0.12.4 of Video and 0.3.4 of Images moved to these levels, so update all three together.
 
 ## Layout
 
 ```
 extensions/background-video/    the video extension (host, side pane, page player)
 extensions/background-images/   the images extension (host, side pane, page script)
+extensions/background-particles/ the particles extension (host, side pane, page script)
 shared/host/                    installing a page script into workbench.html (page-install.js), loading a pane, atomic writes
-shared/page/                    see-through UI, layer order and area tracking used by both page scripts
+shared/page/                    see-through UI, layer order and area tracking used by the page scripts
 shared/pane/                    pane CSS, control helpers and adding a page script to the open page
 test/                           node --test suites for each extension and the shared code
 ```
@@ -25,7 +28,7 @@ npm ci
 npm test
 npm run lint      # ESLint
 npm run typecheck # TypeScript reads the JavaScript sources; nothing is emitted
-npm run build     # builds both into extensions/<name>/dist
+npm run build     # builds every extension into extensions/<name>/dist
 cd extensions/background-images && npx @vscode/vsce package --no-dependencies
 ```
 
@@ -50,7 +53,7 @@ The pane skips a page that already loaded the script, so a window never runs two
 After an extension update, a window that is still open keeps running the build it loaded, which works with the new pane; the pane's status line says the new version starts at the window's next reload, and nothing asks for one.
 In VS Code Web and VS Code desktop the pane can't reach the page, because their webviews are cross-origin. There the pane greets the page instead, and a page that runs the script answers.
 Only a page that never answers gets an offer to reload, once. That happens the first time the extension is used, and after an editor update has replaced `workbench.html`; an extension update doesn't ask.
-A block already in `workbench.html` stays where it is: when each extension moved its own block to the end, the two kept moving each other's.
+A block already in `workbench.html` stays where it is: when each extension moved its own block to the end, they kept moving each other's.
 
 ## Editors
 

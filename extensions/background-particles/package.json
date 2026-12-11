@@ -1,0 +1,179 @@
+{
+  "name": "background-particles",
+  "displayName": "Background Particles",
+  "description": "Draws moving particles behind the editor (or over it) in code-server, VS Code Web and VS Code desktop, which react to the mouse. They are drawn in a worker, so a busy editor doesn't stall them.",
+  "version": "0.1.0",
+  "icon": "media/logo.png",
+  "publisher": "nyc-design",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nyc-design/VSX-Background-Video.git"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "extensionKind": [
+    "ui",
+    "workspace"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": true
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "backgroundParticles",
+          "title": "Background Particles",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "backgroundParticles": [
+        {
+          "type": "webview",
+          "id": "backgroundParticles.pane",
+          "name": "Particles"
+        }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "backgroundParticles.hide",
+          "when": "view == backgroundParticles.pane && backgroundParticles.enabled",
+          "group": "navigation"
+        },
+        {
+          "command": "backgroundParticles.show",
+          "when": "view == backgroundParticles.pane && !backgroundParticles.enabled",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "backgroundParticles.show",
+          "when": "!backgroundParticles.enabled"
+        },
+        {
+          "command": "backgroundParticles.hide",
+          "when": "backgroundParticles.enabled"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "backgroundParticles.show",
+        "title": "Show Particles",
+        "category": "Background Particles",
+        "icon": "$(eye-closed)"
+      },
+      {
+        "command": "backgroundParticles.hide",
+        "title": "Hide Particles",
+        "category": "Background Particles",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "backgroundParticles.toggle",
+        "title": "Show or Hide Particles",
+        "category": "Background Particles"
+      },
+      {
+        "command": "backgroundParticles.toggleSeeThrough",
+        "title": "Toggle See-through UI",
+        "category": "Background Particles"
+      },
+      {
+        "command": "backgroundParticles.uninstall",
+        "title": "Remove from Editor",
+        "category": "Background Particles"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "backgroundParticles.toggle",
+        "key": "ctrl+alt+shift+p"
+      }
+    ],
+    "configuration": {
+      "title": "Background Particles",
+      "properties": {
+        "backgroundParticles.show": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Show the particles. `Ctrl+Alt+Shift+P` switches it."
+        },
+        "backgroundParticles.seeThrough": {
+          "type": "boolean",
+          "default": true,
+          "description": "Draw the particles behind the UI and make the theme's background colors transparent. Off draws them over the UI, where they still take no clicks."
+        },
+        "backgroundParticles.effect": {
+          "type": "string",
+          "enum": ["links", "stars", "snow", "fireflies"],
+          "enumDescriptions": ["Drifting points joined by lines when close.", "Slow, twinkling points.", "Flakes falling down.", "Warm points that glow and fade."],
+          "default": "links",
+          "description": "What the particles look like."
+        },
+        "backgroundParticles.mouse": {
+          "type": "string",
+          "enum": ["repulse", "attract", "grab", "bubble", "none"],
+          "enumDescriptions": ["Push particles away from the pointer.", "Pull particles towards the pointer.", "Draw lines from the pointer to nearby particles.", "Grow particles near the pointer.", "Ignore the pointer."],
+          "default": "repulse",
+          "description": "How the particles react to the mouse pointer."
+        },
+        "backgroundParticles.amount": {
+          "type": "number",
+          "default": 1,
+          "minimum": 0.25,
+          "maximum": 3,
+          "description": "How many particles, as a multiple of the effect's own amount. The count grows with the window's size."
+        },
+        "backgroundParticles.speed": {
+          "type": "number",
+          "default": 1,
+          "minimum": 0.25,
+          "maximum": 3,
+          "description": "How fast the particles move, as a multiple of the effect's own speed."
+        },
+        "backgroundParticles.opacity": {
+          "type": "number",
+          "default": 0.6,
+          "minimum": 0.05,
+          "maximum": 1,
+          "description": "Opacity of the particles."
+        },
+        "backgroundParticles.color": {
+          "type": "string",
+          "default": "",
+          "pattern": "^(#[0-9a-fA-F]{6})?$",
+          "markdownDescription": "The particles' color as `#rrggbb`. Empty uses the effect's own color."
+        },
+        "backgroundParticles.frameRate": {
+          "type": "number",
+          "enum": [0, 60, 30],
+          "enumDescriptions": ["Every frame the browser draws, which is the display's refresh rate. Safari draws pages at 60 fps unless its \"Prefer Page Rendering Updates near 60fps\" feature flag is off.", "At most 60 frames a second.", "At most 30 frames a second, which costs the least."],
+          "default": 0,
+          "description": "How many times a second the particles are drawn. The particles move at the same speed at any rate."
+        }
+      }
+    }
+  },
+  "homepage": "https://github.com/nyc-design/VSX-Background-Video",
+  "bugs": {
+    "url": "https://github.com/nyc-design/VSX-Background-Video/issues"
+  }
+}
