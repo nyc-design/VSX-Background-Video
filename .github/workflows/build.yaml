@@ -1,12 +1,12 @@
 name: Build
 
-# Builds and tests both extensions, and packages each one. A tag <id>-v<version>, e.g.
+# Builds and tests every extension, and packages each one. A tag <id>-v<version>, e.g.
 # nyc-design.background-images-v0.1.0, releases that extension. The Coder-Workspaces installer
 # reads only <id>-v tags once a repository has any, so each extension's releases stay apart.
 on:
   push:
     branches: [main]
-    tags: ['nyc-design.background-video-v*', 'nyc-design.background-images-v*']
+    tags: ['nyc-design.background-video-v*', 'nyc-design.background-images-v*', 'nyc-design.background-particles-v*']
   pull_request:
   workflow_dispatch:
   # Weekly, so a new code-server release is checked even when nothing here changed.
@@ -48,7 +48,7 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        extension: [background-video, background-images]
+        extension: [background-video, background-images, background-particles]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

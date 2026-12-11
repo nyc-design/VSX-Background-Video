@@ -35,11 +35,11 @@ async function keepTerminalClear() {
 // Keeps the terminal clear while wanted() is true: the extension hasn't been removed from the editor
 // and its See-through UI is on. update() applies a change of wanted(): it adds the color, or takes it
 // away when wanted() turned from true to false in this window (See-through turned off, or Remove from Editor).
-// Both extensions share the one color, so each also adds it back after every theme change and every
-// change to the colors while it wants it; that is how one keeps it when the other lets go.
+// The extensions share the one color, so each also adds it back after every theme change and every
+// change to the colors while it wants it; that is how one keeps it when another lets go.
 // The theme picker shows a theme before it saves workbench.colorTheme, so the theme event comes while
 // the setting still names the old theme. The setting's own change is what names the new one.
-// Nothing is taken away at start: the other extension may want the color, and every window that opened
+// Nothing is taken away at start: another extension may want the color, and every window that opened
 // would take it from under that extension's terminals.
 // Returns { update, dispose }.
 function watchTerminalClear(reportErrors, wanted) {

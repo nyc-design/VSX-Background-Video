@@ -1,9 +1,9 @@
-// Builds both extensions into extensions/<name>/dist. Each folder is then packaged on its own:
+// Builds every extension into extensions/<name>/dist. Each folder is then packaged on its own:
 //   cd extensions/background-video && npx @vscode/vsce package --no-dependencies
 import * as esbuild from 'esbuild';
 import { cpSync, readFileSync, rmSync } from 'node:fs';
 
-// Both browser bundles: the side panes (webviews) and the workbench page scripts, which Safari runs.
+// The browser bundles: the side panes (webviews) and the workbench page scripts, which Safari runs.
 const browser = { bundle: true, platform: 'browser', target: 'safari17', minify: true };
 
 // page is the workbench page script, e.g. { entry: 'src/player.js', outdir: 'dist/player' }.
@@ -31,7 +31,7 @@ async function buildExtension(folder, page) {
   cpSync('shared/pane/base.css', at('dist/pane/base.css'));
 
   // Runs in the workbench page, plus any Worker scripts it starts (page.workers). Splitting keeps lazily
-  // imported code (the video engine, mediabunny and each WebAssembly audio decoder) in its own chunks,
+  // imported code (the video engine, mediabunny, each WebAssembly audio decoder, tsParticles) in its own chunks,
   // which load only when needed.
   await esbuild.build({
     ...browser,
@@ -48,3 +48,4 @@ async function buildExtension(folder, page) {
 
 await buildExtension('background-video', { entry: 'src/player.js', workers: ['src/engine-worker.js'], outdir: 'dist/player' });
 await buildExtension('background-images', { entry: 'src/page.js', outdir: 'dist/page' });
+await buildExtension('background-particles', { entry: 'src/page.js', outdir: 'dist/page' });

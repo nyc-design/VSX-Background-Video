@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src {{cspSource}}; style-src {{cspSource}} 'unsafe-inline'; font-src {{cspSource}};">
+  <link rel="stylesheet" href="{{codicons}}" id="vscode-codicon-stylesheet">
+  <link rel="stylesheet" href="{{base}}">
+  <link rel="stylesheet" href="{{style}}">
+</head>
+<body>
+  <div class="group">
+    <vscode-checkbox id="show" label="Show particles"></vscode-checkbox>
+    <div class="help">Ctrl+Alt+Shift+P switches.</div>
+    <vscode-checkbox id="see-through" label="See-through UI"></vscode-checkbox>
+    <div class="help">Particles drift behind the UI.</div>
+  </div>
+
+  <details class="section" open>
+    <summary><span class="codicon codicon-chevron-right"></span>Particles</summary>
+    <div class="group">
+      <vscode-label for="effect">Effect</vscode-label>
+      <vscode-single-select id="effect"></vscode-single-select>
+      <vscode-label for="mouse">Mouse</vscode-label>
+      <vscode-single-select id="mouse"></vscode-single-select>
+      <vscode-label for="amount">Amount <span id="amount-value" class="value"></span></vscode-label>
+      <input id="amount" class="slider" type="range" step="0.05">
+      <vscode-label for="speed">Speed <span id="speed-value" class="value"></span></vscode-label>
+      <input id="speed" class="slider" type="range" step="0.05">
+      <vscode-label for="opacity">Opacity <span id="opacity-value" class="value"></span></vscode-label>
+      <input id="opacity" class="slider" type="range" step="0.01">
+      <vscode-label for="color">Color</vscode-label>
+      <div class="color-row">
+        <input id="color" type="color">
+        <vscode-toolbar-button id="reset-color" icon="discard" label="Use the effect's color" title="Use the effect's color" hidden></vscode-toolbar-button>
+      </div>
+      <vscode-label for="frame-rate">Frame rate</vscode-label>
+      <vscode-single-select id="frame-rate"></vscode-single-select>
+      <div class="help">60 fps is smoother and costs more.</div>
+      <div id="status" class="status"></div>
+    </div>
+  </details>
+
+  <script src="{{script}}"></script>
+</body>
+</html>
