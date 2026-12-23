@@ -7,9 +7,11 @@
 //    in another browser or editor while this one was in the background.
 // Nothing here runs on a timer, except one per rotating area, and a playing video draws its frames
 // (see layers.js). A video this browser can't play is reported to the pane that last sent layers.
+// A floating window ("Move Editor into New Window") allows no scripts, so this page draws its layers too.
 import { PAGE_SOURCE, PANE_SOURCE } from './common.js';
 import { IMAGE_BASE, createImageLayers } from './layers.js';
 import { createSeeThrough } from '../../../shared/page/see-through.js';
+import { watchFloatingWindows } from '../../../shared/page/floating-windows.js';
 import { isOwnPane } from '../../../shared/frames.js';
 import { resolveWindowKey } from '../../../shared/page/window-key.js';
 
@@ -20,6 +22,9 @@ const REFETCH_MS = 2000;
 // The extension reads its state again when the window gets the focus, and may write the layers file a
 // moment after the page has read it, so the page reads it once more this long after.
 const SECOND_READ_MS = 1500;
+
+// Watched before anything is awaited, so a floating window opened while this script starts isn't missed.
+const floatingWindows = watchFloatingWindows();
 
 // The window's own layers file, and the default one for a window with no folder or whose extension
 // hasn't written its file yet. The cached copy is kept per window too.
@@ -43,17 +48,42 @@ const images = createImageLayers({
   onShown: (area, file) => {
     showing[area] = file;
     reportToPane();
+    updateFloating();
   },
 });
+// The config shown, and the same as JSON, so an unchanged one does nothing.
+let shown = null;
 let current = '';
+
+// Each floating window's layers. They show the files this window shows and never rotate by themselves,
+// so every window changes picture together and only this one keeps a timer.
+const floatingLayers = new Set();
+function updateFloating() {
+  if (!floatingLayers.size || !shown) return;
+  const areas = Object.fromEntries(Object.entries(shown.areas ?? {}).map(([area, group]) => [area, { ...group, current: showing[area] ?? group.current, rotate: false }]));
+  for (const layers of floatingLayers) layers.update({ ...shown, areas });
+}
+floatingWindows.onOpen((target) => {
+  const layers = createImageLayers({ target, onUnplayable: () => {}, onShown: () => {} });
+  floatingLayers.add(layers);
+  updateFloating();
+  const removeFilters = seeThrough.addWindow(target);
+  return () => {
+    floatingLayers.delete(layers);
+    layers.remove();
+    removeFilters();
+  };
+});
 
 // Shows config, e.g. { opacity: 0.4, areas: { editor: { files: [...], fit: 'cover', ... } } }, if it is new.
 function apply(config, save) {
   const text = JSON.stringify(config);
   if (text === current) return;
   current = text;
+  shown = config;
   if (save) localStorage.setItem(STORAGE_KEY, text);
   const covered = images.update(config);
+  updateFloating();
   // With See-through UI off the pictures are drawn over the UI, so the theme stays as it is.
   seeThrough.set(config.seeThrough !== false, covered);
 }

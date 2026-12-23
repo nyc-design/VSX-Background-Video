@@ -6,8 +6,10 @@
 //  - the page reads its file again when the tab or window comes back.
 // The particles move and draw in a worker (particles-worker.js), so the page only posts the settings, its
 // size and the pointer. With the particles off, there is no worker and no listener for those.
+// Each floating window gets its own canvas and worker, with the same settings.
 import { PAGE_SOURCE, PANE_SOURCE, WORKER_POLICY, normalizeConfig } from './common.js';
 import { createSeeThrough } from '../../../shared/page/see-through.js';
+import { watchFloatingWindows } from '../../../shared/page/floating-windows.js';
 import { startWorker } from '../../../shared/page/start-worker.js';
 import { Z_INDEX } from '../../../shared/page/z-index.js';
 import { isOwnPane } from '../../../shared/frames.js';
@@ -24,55 +26,119 @@ const WORKER_URL = new URL('./particles-worker.js', import.meta.url);
 // See-through UI clears the whole window, because the particles cover all of it.
 const FULL_WINDOW = new Set(['fullscreen']);
 
+// Watched before anything is awaited, so a floating window opened while this script starts isn't missed.
+const floatingWindows = watchFloatingWindows();
+// The floating windows now open.
+const floating = new Set();
+
 const windowKey = (await resolveWindowKey()) ?? 'default';
 const CONFIG_URL = new URL(`../background-particles-config/${windowKey}.json`, import.meta.url);
 const STORAGE_KEY = `background-particles:config:${windowKey}`;
 const seeThrough = createSeeThrough('particles', new URL('../background-particles-colors/', import.meta.url));
 
-// The canvas the worker draws in, which takes no clicks, and the worker.
-let layer = null;
-let worker = null;
-// The settings shown, as JSON, so an unchanged one does nothing.
-let shownConfig = '';
+// One window's particles: the canvas its worker draws in, which takes no clicks. target is this window or
+// one of its floating windows ("Move Editor into New Window"), which allows no scripts of its own.
+// Returns { update(config), remove() }.
+function createParticleLayer(target, config) {
+  let layer = null;
+  let worker = null;
+  const post = (message) => worker.postMessage(message);
+  const targetSize = () => ({ width: target.innerWidth, height: target.innerHeight, pixelRatio: target.devicePixelRatio });
+  // The worker learns of the window's size and pointer only while the particles show.
+  const onResize = () => post({ type: 'size', size: targetSize() });
+  const onPointerMove = (event) => post({ type: 'pointer', x: event.clientX, y: event.clientY });
+  // The pointer leaving the page, or moving into an extension's pane (another document), has no related target.
+  const onPointerOut = (event) => { if (!event.relatedTarget) post({ type: 'pointer', x: null, y: null }); };
+  // Captured, so a part of the workbench that stops a pointer event doesn't hide the pointer from the particles.
+  const LISTEN = { capture: true, passive: true };
+  /** @type {Array<[EventTarget, string, EventListener]>} */
+  const listeners = [[target, 'resize', onResize], [target, 'pointermove', onPointerMove], [target.document, 'pointerout', onPointerOut]];
 
-const post = (message) => worker.postMessage(message);
-const pageSize = () => ({ width: window.innerWidth, height: window.innerHeight, pixelRatio: window.devicePixelRatio });
-// The worker learns of the page's size and pointer only while the particles show.
-const onResize = () => post({ type: 'size', size: pageSize() });
-const onPointerMove = (event) => post({ type: 'pointer', x: event.clientX, y: event.clientY });
-// The pointer leaving the page, or moving into an extension's pane (another document), has no related target.
-const onPointerOut = (event) => { if (!event.relatedTarget) post({ type: 'pointer', x: null, y: null }); };
-// Captured, so a part of the workbench that stops a pointer event doesn't hide the pointer from the particles.
-const LISTEN = { capture: true, passive: true };
-/** @type {Array<[EventTarget, string, EventListener]>} */
-const listeners = [[window, 'resize', onResize], [window, 'pointermove', onPointerMove], [document, 'pointerout', onPointerOut]];
-
-function stop() {
-  for (const [target, type, listener] of listeners) target.removeEventListener(type, listener, LISTEN);
-  worker?.terminate();
-  worker = null;
-  layer?.remove();
-  layer = null;
-}
-
-function start(config) {
-  if (!layer) {
+  // Starts a canvas and a worker of workerWindow, which is target first: a worker's animation frames
+  // follow the window that started it, so a floating window's particles keep moving while this window is
+  // covered. A floating window that refuses to start a worker (it throws, or the worker reports an error)
+  // gets one from this window instead.
+  function draw(workerWindow) {
+    let started = null;
+    try {
+      started = startWorker(WORKER_URL, { policyName: WORKER_POLICY, name: 'background-particles', workerWindow });
+    } catch (error) {
+      if (workerWindow === window) throw error;
+      return draw(window);
+    }
+    // Made by this window's document, because the workbench makes a floating window's createElement throw.
     layer = document.createElement('canvas');
     layer.id = LAYER_ID;
     layer.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;pointer-events:none;';
-    document.body.append(layer);
+    target.document.body.append(layer);
     // The canvas is handed over once: from now on only the worker draws in it.
     const canvas = layer.transferControlToOffscreen();
-    worker = startWorker(WORKER_URL, { policyName: WORKER_POLICY, name: 'background-particles' });
-    worker.onerror = (event) => console.error('background-particles worker:', event.message);
-    worker.postMessage({ type: 'start', canvas, size: pageSize(), config }, [canvas]);
-    for (const [target, type, listener] of listeners) target.addEventListener(type, listener, LISTEN);
-  } else {
-    post({ type: 'config', config });
+    worker = started;
+    started.onerror = (event) => {
+      if (worker !== started) return;
+      if (workerWindow === window) return console.error('background-particles worker:', event.message);
+      erase();
+      draw(window);
+      restyle();
+    };
+    started.postMessage({ type: 'start', canvas, size: targetSize(), config }, [canvas]);
+  }
+  function erase() {
+    worker.terminate();
+    layer.remove();
   }
   // See-through and opacity restyle the canvas only.
-  Object.assign(layer.style, { zIndex: config.seeThrough ? Z_INDEX.particles : Z_INDEX.overParticles, opacity: String(config.opacity) });
+  function restyle() {
+    Object.assign(layer.style, { zIndex: config.seeThrough ? Z_INDEX.particles : Z_INDEX.overParticles, opacity: String(config.opacity) });
+  }
+
+  draw(target);
+  restyle();
+  for (const [source, type, listener] of listeners) source.addEventListener(type, listener, LISTEN);
+  return {
+    update(next) {
+      config = next;
+      post({ type: 'config', config });
+      restyle();
+    },
+    remove() {
+      for (const [source, type, listener] of listeners) source.removeEventListener(type, listener, LISTEN);
+      erase();
+    },
+  };
 }
+
+// The particles of this window and of each floating window, and the settings they show (null while off).
+const layers = new Map();
+let shown = null;
+// The settings shown, as JSON, so an unchanged one does nothing.
+let shownConfig = '';
+
+function stop() {
+  shown = null;
+  for (const layer of layers.values()) layer.remove();
+  layers.clear();
+}
+
+function start(config) {
+  shown = config;
+  for (const target of [window, ...floating]) {
+    if (layers.has(target)) layers.get(target).update(config);
+    else layers.set(target, createParticleLayer(target, config));
+  }
+}
+
+floatingWindows.onOpen((target) => {
+  floating.add(target);
+  if (shown) start(shown);
+  const removeFilters = seeThrough.addWindow(target);
+  return () => {
+    removeFilters();
+    floating.delete(target);
+    layers.get(target)?.remove();
+    layers.delete(target);
+  };
+});
 
 // Shows raw settings, e.g. { show: true, effect: 'snow', ... }, if they changed.
 function apply(raw, save) {

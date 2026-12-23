@@ -328,6 +328,19 @@ export function createSeeThrough(owner, colorsUrl) {
   // The instance's own elements and observers, made the first time it turns on.
   let seeThroughStyle = null;
   const keys = new Map();
+  // The <svg> holding the key filters, and its copy in each floating window. The workbench copies this
+  // page's stylesheets into a floating window but not the filters they name, so the minimap there would
+  // keep its opaque background.
+  let filters = null;
+  const floatingFilters = new Map();
+  function copyFilters() {
+    for (const [target, copy] of floatingFilters) {
+      copy?.remove();
+      const next = watching ? filters.cloneNode(true) : null;
+      if (next) target.document.body.append(next);
+      floatingFilters.set(target, next);
+    }
+  }
   // A theme change rewrites the theme's <style>, and the stylesheet is rebuilt from it.
   let themeObserver = null;
   // VS Code sends a webview a new theme by rewriting its <html style>.
@@ -393,6 +406,7 @@ export function createSeeThrough(owner, colorsUrl) {
       keys.set(name, { matrix, color: '' });
     }
     document.body.append(svg);
+    filters = svg;
   }
 
   // Rebuilds the instance's stylesheet from the current theme.
@@ -400,6 +414,7 @@ export function createSeeThrough(owner, colorsUrl) {
     const variables = themeVariables(themeStyle());
     seeThroughStyle.textContent = seeThroughRules(variables, coveredAreas, owner, customColors);
     updateKeys(keys, variables);
+    copyFilters();
   }
 
   // Webviews (extension panes such as this one, Pokechi or VS Code Pokémon) get the theme as
@@ -492,7 +507,19 @@ export function createSeeThrough(owner, colorsUrl) {
       webviewThemeObserver.disconnect();
       seeThroughStyle.textContent = '';
       for (const content of webviewDocuments()) coverWebview(content, false);
+      copyFilters();
     }
   }
-  return { set };
+
+  // Keeps a copy of the key filters in target, a floating window (floating-windows.js), while see-through
+  // is on. Returns a function that stops, for when the window closes.
+  function addWindow(target) {
+    floatingFilters.set(target, null);
+    copyFilters();
+    return () => {
+      floatingFilters.get(target)?.remove();
+      floatingFilters.delete(target);
+    };
+  }
+  return { set, addWindow };
 }

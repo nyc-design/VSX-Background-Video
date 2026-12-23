@@ -31,6 +31,7 @@ Nothing pauses the particles on purpose. The browser stops a hidden page's anima
 
 ## How it works
 
+- A floating window ("Move Editor into New Window") gets its own canvas and worker with the main window's settings. See [Floating windows](../../README.md#floating-windows).
 - The extension copies its page script (about 20 KB in all) into `out/vs/code/browser/workbench/background-particles/` (`electron-browser` in VS Code desktop) and adds a `<script>` tag to `workbench.html`. See [Page scripts without a reload](../../README.md#page-scripts-without-a-reload).
 - Each window's settings go to `background-particles-config/<window key>.json` next to `workbench.html`, or `default.json` for a window with no folder. The window key is the folder's path in base64url, which the page also knows. The page reads that file when it loads and when its tab or window comes back, and its own pane passes a change on at once.
 - The particles draw in a full-window canvas with `pointer-events: none`. The page hands the canvas to `particles-worker.js` once (`transferControlToOffscreen`), and passes on its own `pointermove` events. The pointer isn't followed over an extension's pane, whose frame keeps its own events.
