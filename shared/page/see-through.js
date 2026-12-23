@@ -312,8 +312,8 @@ const readDocument = (frame) => {
     return null;
   }
 };
-// The content documents of the same-origin webviews now in the page.
-const webviewDocuments = () => [...document.querySelectorAll('iframe.webview')]
+// The content documents of the same-origin webviews now in page, a window's document.
+const webviewDocuments = (page) => [...page.querySelectorAll('iframe.webview')]
   .flatMap((host) => [...(readDocument(host)?.querySelectorAll('iframe') ?? [])])
   .map(readDocument)
   .filter((content) => content?.documentElement);
@@ -333,6 +333,8 @@ export function createSeeThrough(owner, colorsUrl) {
   // keep its opaque background.
   let filters = null;
   const floatingFilters = new Map();
+  // The documents of the main window and of each floating window.
+  const pages = () => [document, ...[...floatingFilters.keys()].map((target) => target.document)];
   function copyFilters() {
     for (const [target, copy] of floatingFilters) {
       copy?.remove();
@@ -453,8 +455,9 @@ export function createSeeThrough(owner, colorsUrl) {
     webviewThemeObserver.observe(content.documentElement, { attributes: true, attributeFilter: ['style'] });
   }
   // A frame's load event doesn't bubble, but a capturing listener on its document hears it:
-  // the page hears each host frame load, and each host document hears its content frames load.
-  function watchWebviews(signal) {
+  // page, a window's document, hears each host frame load, and each host document hears its content
+  // frames load. A floating window's elements fail 'instanceof Element', which is the main window's class.
+  function watchWebviews(signal, page) {
     const watched = new WeakSet();
     const watchHost = (host) => {
       const hostDocument = readDocument(host);
@@ -463,8 +466,8 @@ export function createSeeThrough(owner, colorsUrl) {
       hostDocument.addEventListener('load', ({ target }) => { if (target.tagName === 'IFRAME') coverFrame(target); }, { capture: true, signal });
       for (const frame of hostDocument.querySelectorAll('iframe')) coverFrame(frame);
     };
-    document.addEventListener('load', ({ target }) => { if (target instanceof Element && target.matches('iframe.webview')) watchHost(target); }, { capture: true, signal });
-    for (const host of document.querySelectorAll('iframe.webview')) watchHost(host);
+    page.addEventListener('load', ({ target }) => { if (target.matches?.('iframe.webview')) watchHost(target); }, { capture: true, signal });
+    for (const host of page.querySelectorAll('iframe.webview')) watchHost(host);
   }
 
   // Watches the theme's <style> for theme changes. Cached pictures can turn see-through on before
@@ -497,7 +500,7 @@ export function createSeeThrough(owner, colorsUrl) {
       applyTheme();
       readCustomColors();
       observeTheme(watching.signal);
-      watchWebviews(watching.signal);
+      for (const page of pages()) watchWebviews(watching.signal, page);
     } else {
       watching.abort();
       watching = null;
@@ -506,16 +509,17 @@ export function createSeeThrough(owner, colorsUrl) {
       themeObserver.disconnect();
       webviewThemeObserver.disconnect();
       seeThroughStyle.textContent = '';
-      for (const content of webviewDocuments()) coverWebview(content, false);
+      for (const content of pages().flatMap(webviewDocuments)) coverWebview(content, false);
       copyFilters();
     }
   }
 
-  // Keeps a copy of the key filters in target, a floating window (floating-windows.js), while see-through
-  // is on. Returns a function that stops, for when the window closes.
+  // Keeps a copy of the key filters in target, a floating window (floating-windows.js), and covers the
+  // webviews there, while see-through is on. Returns a function that stops, for when the window closes.
   function addWindow(target) {
     floatingFilters.set(target, null);
     copyFilters();
+    if (watching) watchWebviews(watching.signal, target.document);
     return () => {
       floatingFilters.get(target)?.remove();
       floatingFilters.delete(target);

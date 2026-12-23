@@ -62,6 +62,7 @@ A block already in `workbench.html` stays where it is: when each extension moved
 - The page script learns of a floating window by seeing `window.open` return it. The call, its arguments and its result pass through unchanged, and a popup without the workbench's container is left alone.
 - The layers are made by the main window's document and placed in the floating one, because the workbench makes a floating window's `createElement` throw.
 - A floating window shows what its main window shows: the same images, changing picture together, and the same particle settings on its own canvas and worker.
+- See-through UI clears a webview in a floating window, such as a Markdown preview moved there, the way it clears one in the main window.
 - A floating window opened before an extension's page script first ran gets its layers after a reload of the main window.
 
 Background Video doesn't draw in floating windows yet, so with its See-through UI on they show the window's black.

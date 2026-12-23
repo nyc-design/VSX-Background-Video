@@ -56,6 +56,49 @@ test('a webview keeps text that is colored with a cleared surface', async ({ pag
   expect(await shown()).toEqual(before);
 });
 
+test('a webview in a floating window is covered like one in the main window', async ({ page }) => {
+  const bundle = await build({ entryPoints: ['shared/page/see-through.js'], bundle: true, format: 'iife', globalName: 'seeThroughModule', write: false });
+  await page.goto('/healthz');
+  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  await page.evaluate(async () => {
+    // A Markdown preview with a Mermaid subgraph, which Mermaid fills with the editor's background.
+    const WEBVIEW = '<html style="--vscode-editor-background: #1e1e1e"><body><div id="subgraph" style="background-color: var(--vscode-editor-background)"></div></body></html>';
+    // Adds a webview to the floating window and waits for the host frame to load, as a preview opened there does.
+    window.addWebview = async (name) => {
+      const host = window.floating.document.createElement('iframe');
+      host.className = 'webview';
+      host.id = name;
+      host.srcdoc = `<iframe srcdoc='${WEBVIEW}'></iframe>`;
+      const loaded = new Promise((resolve) => host.addEventListener('load', resolve, { once: true }));
+      window.floating.document.body.append(host);
+      await loaded;
+    };
+    window.floating = window.open('/healthz', '_blank', 'popup=yes,width=400,height=300');
+    await new Promise((resolve) => window.floating.addEventListener('load', resolve, { once: true }));
+    await window.addWebview('moved');
+    window.seeThrough = window.seeThroughModule.createSeeThrough('images');
+  });
+  const subgraph = (name) => page.evaluate((id) => {
+    const content = window.floating.document.getElementById(id).contentDocument.querySelector('iframe').contentDocument;
+    return content.defaultView.getComputedStyle(content.getElementById('subgraph')).backgroundColor;
+  }, name);
+  const set = (on) => page.evaluate((enabled) => window.seeThrough.set(enabled, new Set(['fullscreen'])), on);
+
+  // The window opens while see-through is on, holding the editor that was moved into it.
+  await set(true);
+  expect(await subgraph('moved')).toBe(EDITOR_BACKGROUND);
+  await page.evaluate(() => { window.closeFloating = window.seeThrough.addWindow(window.floating); });
+  expect(await subgraph('moved')).toBe(CLEAR);
+  await page.evaluate(() => window.addWebview('opened'));
+  expect(await subgraph('opened')).toBe(CLEAR);
+
+  await set(false);
+  expect([await subgraph('moved'), await subgraph('opened')]).toEqual([EDITOR_BACKGROUND, EDITOR_BACKGROUND]);
+  // See-through turns on with the window already open.
+  await set(true);
+  expect([await subgraph('moved'), await subgraph('opened')]).toEqual([CLEAR, CLEAR]);
+});
+
 test.describe('with a dark preference', () => {
   test.use({ colorScheme: 'dark' });
 
