@@ -22,26 +22,30 @@ export const IMAGE_BASE = new URL('../background-images-cache/', import.meta.url
 
 // onUnplayable(file) is called with a video file this browser can't play, and onShown(area, file)
 // with each file an area starts showing, e.g. when it rotates, so the pane can highlight it.
-export function createImageLayers({ onUnplayable, onShown }) {
+// target is the window the layers go in: this one, or one of its floating windows. Elements are always
+// made by this window's document and then placed in target's, because the workbench makes a floating
+// window's createElement throw.
+export function createImageLayers({ onUnplayable, onShown, target = window }) {
+  const page = target.document;
   // Holds the layers without boxing them: display:contents makes no box and no stacking context,
   // so each layer's z-index places it among the page's own layers.
   const container = document.createElement('div');
   container.style.display = 'contents';
-  document.body.append(container);
+  page.body.append(container);
   // Each area with images, e.g. 'editor' → { element, image, canvas, video, files, current, index, rotate, interval, timer, removed }.
   const layers = new Map();
   let pageListeners = null;
 
   function layout() {
     for (const [area, layer] of layers) {
-      const rect = areaRect(area);
+      const rect = areaRect(area, target);
       layer.element.style.display = rect ? 'block' : 'none';
       if (rect) Object.assign(layer.element.style, { left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px` });
     }
   }
-  const watchAreas = createAreaWatcher(layout);
+  const watchAreas = createAreaWatcher(layout, target);
 
-  const shouldPlay = () => !document.hidden;
+  const shouldPlay = () => !page.hidden;
   function playOrPause(layer) {
     if (!layer.video) return;
     if (shouldPlay()) layer.video.play().catch(() => {});
@@ -133,7 +137,7 @@ export function createImageLayers({ onUnplayable, onShown }) {
   function schedule(layer) {
     clearTimeout(layer.timer);
     layer.timer = null;
-    if (layer.removed || !layer.rotate || layer.files.length < 2 || document.hidden) return;
+    if (layer.removed || !layer.rotate || layer.files.length < 2 || page.hidden) return;
     layer.timer = setTimeout(async () => {
       layer.index = (layer.index + 1) % layer.files.length;
       await show(layer);
@@ -152,7 +156,7 @@ export function createImageLayers({ onUnplayable, onShown }) {
           playOrPause(layer);
         }
       };
-      document.addEventListener('visibilitychange', update, { signal: pageListeners.signal });
+      page.addEventListener('visibilitychange', update, { signal: pageListeners.signal });
     } else if (!active && pageListeners) {
       pageListeners.abort();
       pageListeners = null;
@@ -220,5 +224,11 @@ export function createImageLayers({ onUnplayable, onShown }) {
     return new Set(layers.keys());
   }
 
-  return { update };
+  // Takes every layer out, as when target (a floating window) closes.
+  function remove() {
+    update(null);
+    container.remove();
+  }
+
+  return { update, remove };
 }

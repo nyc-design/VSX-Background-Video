@@ -55,6 +55,17 @@ In VS Code Web and VS Code desktop the pane can't reach the page, because their 
 Only a page that never answers gets an offer to reload, once. That happens the first time the extension is used, and after an editor update has replaced `workbench.html`; an extension update doesn't ask.
 A block already in `workbench.html` stays where it is: when each extension moved its own block to the end, they kept moving each other's.
 
+## Floating windows
+
+"Move Editor into New Window" opens a floating window. The workbench opens it as a blank page, copies the main window's stylesheets into it and allows no scripts there. So See-through UI's rules arrive in it, but nothing else of an extension does. Background Images and Background Particles therefore draw a floating window's layers from the main window's page script (`shared/page/floating-windows.js`):
+
+- The page script learns of a floating window by seeing `window.open` return it. The call, its arguments and its result pass through unchanged, and a popup without the workbench's container is left alone.
+- The layers are made by the main window's document and placed in the floating one, because the workbench makes a floating window's `createElement` throw.
+- A floating window shows what its main window shows: the same images, changing picture together, and the same particle settings on its own canvas and worker.
+- A floating window opened before an extension's page script first ran gets its layers after a reload of the main window.
+
+Background Video doesn't draw in floating windows yet, so with its See-through UI on they show the window's black.
+
 ## Editors
 
 The extensions use only the editor's own extension API and files, so they need nothing from the machine or service that hosts the editor.

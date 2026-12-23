@@ -2,9 +2,11 @@
 // URL with a TypeError (Trusted Types), so there the URL comes from the policyName policy, which makes this
 // one URL only. The extension lists policyName in workbench.html (trustedTypesPolicy in shared/host/page-install.js).
 let policy = null;
-export function startWorker(url, { policyName, name }) {
+// workerWindow is the window whose Worker is used, which is this one unless a floating window starts it.
+export function startWorker(url, { policyName, name, workerWindow = globalThis }) {
   /** @type {WorkerOptions} */
   const options = { type: 'module', name };
+  const { Worker } = /** @type {typeof globalThis} */ (workerWindow);
   try {
     return new Worker(url, options);
   } catch (error) {
