@@ -14,14 +14,15 @@ const particles = createParticles();
 const pacer = createFramePacer();
 let canvas = null;
 let context = null;
+let pixelRatio = 1;
 let frameRate = 0;
 let frameRequested = false;
 
-function resize({ width, height, pixelRatio }) {
-  canvas.width = Math.round(width * pixelRatio);
-  canvas.height = Math.round(height * pixelRatio);
-  context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-  particles.resize(width, height);
+function resize(size) {
+  pixelRatio = size.pixelRatio;
+  canvas.width = Math.round(size.width * pixelRatio);
+  canvas.height = Math.round(size.height * pixelRatio);
+  particles.resize(size.width, size.height);
 }
 
 function frame(now) {
@@ -30,6 +31,9 @@ function frame(now) {
   const seconds = pacer.next(now, frameRate);
   if (seconds === null) return;
   particles.step(seconds);
+  // Set on every frame, because a browser that restarts its graphics process gives the canvas back without
+  // its scale. On a 2x display the particles would then fill only the top left quarter of the window.
+  context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
   particles.draw(context);
 }
 function requestFrame() {
